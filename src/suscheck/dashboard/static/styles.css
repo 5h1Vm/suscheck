@@ -18,7 +18,7 @@
   --radius: 6px;
   --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
 }
-/* Dark palette: used when chosen explicitly, or when the OS prefers dark and no choice was made. */
+/* Dark palette (text colours checked against WCAG AA 4.5:1 on every surface they appear on): used when chosen explicitly, or when the OS prefers dark and no choice was made. */
 :root[data-theme="dark"] {
   color-scheme: dark;
   --bg: #0d1117; --card: #161b22; --subtle: #1c2128; --subtle-hover: #262c36;
@@ -29,9 +29,9 @@
   --clean: #3fb950;    --clean-bg: rgba(46, 160, 67, .16);  --clean-line: rgba(46, 160, 67, .4);
   --low: #d29922;      --low-bg: rgba(187, 128, 9, .16);    --low-line: rgba(187, 128, 9, .4);
   --medium: #f0883e;   --medium-bg: rgba(219, 109, 40, .16);
-  --high: #f85149;     --high-bg: rgba(248, 81, 73, .16);   --high-line: rgba(248, 81, 73, .4);
-  --critical: #ff7b72; --critical-bg: rgba(248, 81, 73, .28);
-  --info: #9198a1;     --info-bg: rgba(110, 118, 129, .2);
+  --high: #ff7b72;     --high-bg: rgba(248, 81, 73, .16);   --high-line: rgba(248, 81, 73, .4);
+  --critical: #ff9492; --critical-bg: rgba(248, 81, 73, .28);
+  --info: #a4abb4;     --info-bg: rgba(110, 118, 129, .2);
   --ring-caution: #d29922;
 }
 
@@ -187,7 +187,9 @@ input:focus-visible, select:focus-visible, .btn:focus-visible, .tab:focus-visibl
 .s-high { background: var(--high); } .s-skip { background: var(--skip); } .s-info { background: var(--dim); }
 .phase { margin-bottom: 14px; }
 .phase-title { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; padding: 6px 0; border-bottom: 1px solid var(--line); }
-#checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 0 28px; align-items: start; }
+/* Newspaper columns pack groups of different heights without the empty holes a row-aligned grid leaves. */
+#checks { columns: 3 300px; column-gap: 28px; }
+.phase { break-inside: avoid; }
 .engines { display: grid; grid-template-columns: minmax(0, 1fr); }
 .engine { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 10px; border-bottom: 1px solid var(--line-soft); font-size: 13px; min-width: 0; }
 .engine-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -253,6 +255,15 @@ pre#scan-log { margin: 0; max-height: 520px; overflow: auto; white-space: pre-wr
   .page { padding: 14px 10px 32px; gap: 12px; }
   .card { padding: 12px; }
   .tab { padding: 8px 7px; font-size: 13px; }
+  /* Touch targets >= ~36px: padding grows the hit area, equal negative margin keeps the visual layout. */
+  .nav-links a, .logo, .back { display: inline-block; padding: 9px 0; margin: -9px 0; }
+  .theme-btn { padding: 8px 10px; }
+  .options summary { padding: 9px 0; }
+  .checks label, .inline { min-height: 36px; }
+  .checks input, .inline input { width: 18px; height: 18px; }
+  .engine { padding: 0 10px; }
+  button.engine-result { padding: 10px 0; }
+  .link-btn { display: inline-block; padding: 8px 0; }
   .rtab { padding: 9px 11px; }
   .scan-row { flex-wrap: wrap; }
   .scan-row input { flex-basis: 100%; order: -1; }

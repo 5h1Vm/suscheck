@@ -397,13 +397,19 @@ function renderChecks(r) {
       h('span', { class: `engine-result ${cls}` }, h('i', { class: `dot s-${cls}` }), text));
   };
 
+  // Worst first, like a scanner's detection list: severity of real (not dismissed) findings, then count.
+  const rankOf = (m) => {
+    const real = byEngine.get(m).filter((f) => !f.ai_false_positive);
+    return real.length ? Math.min(...real.map((f) => SEV_RANK[sevOf(f)])) : 9;
+  };
+  const byWorstFirst = (a, b) => rankOf(a) - rankOf(b) || byEngine.get(b).length - byEngine.get(a).length || a.localeCompare(b);
   const used = new Set();
   for (const id of phaseIds) {
     const phase = PHASES.find((p) => p.id === id) || { id, label: id.replace(/_/g, ' '), engines: [id] };
     const engines = [...byEngine.keys()].filter((m) => !used.has(m) && phaseFor(m)?.id === phase.id);
     engines.forEach((m) => used.add(m));
     if (!ran.has(id) && !skipped.has(id) && !failed.has(id) && !engines.length) continue;
-    const rows = engines.sort().map((m) => engineRow(m, byEngine.get(m)));
+    const rows = engines.sort(byWorstFirst).map((m) => engineRow(m, byEngine.get(m)));
     let status = null;
     if (failed.has(id)) status = statusRow(phase.label, 'high', 'Failed');
     else if (skipped.has(id) && !engines.length) status = statusRow(phase.label, 'skip', 'Not run');
@@ -418,7 +424,7 @@ function renderChecks(r) {
   const other = [...byEngine.keys()].filter((m) => !used.has(m));
   if (other.length) {
     groups.push(h('div', { class: 'phase' }, h('div', { class: 'phase-title' }, h('span', {}, 'Other engines')),
-      h('div', { class: 'engines' }, other.sort().map((m) => engineRow(m, byEngine.get(m))))));
+      h('div', { class: 'engines' }, other.sort(byWorstFirst).map((m) => engineRow(m, byEngine.get(m))))));
   }
   fill($('checks'), groups);
   $('checks-title').textContent = flaggedEngines
