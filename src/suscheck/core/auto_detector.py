@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Optional, TYPE_CHECKING
 
@@ -21,6 +22,14 @@ if TYPE_CHECKING:
     from suscheck.core.config_manager import ConfigManager
 
 logger = logging.getLogger(__name__)
+
+# "<registry>:<name>[version]" package targets. Only registries the scanners know.
+_REGISTRY_TARGET_RE = re.compile(r"^(?:pypi|pip|npm):(?:@[a-z0-9][\w.~-]*/)?[A-Za-z0-9][\w.~-]*(?:(?:==|@)[\w.+~-]+)?$")
+
+
+def is_registry_target(target: str) -> bool:
+    """True for explicit package targets such as ``npm:@scope/name@1.2.3`` or ``pypi:requests==2.31.0``."""
+    return bool(_REGISTRY_TARGET_RE.match(target))
 
 
 class ArtifactType(str, Enum):
@@ -231,6 +240,17 @@ class AutoDetector:
                 is_polyglot=False # Added to match struct
             )
 
+        # An explicit registry prefix is unambiguous: "npm:@scope/name@1.2.3", "pypi:requests==2.31.0".
+        # Check it before the path heuristics, which would treat "/" or "." as a missing local path.
+        if is_registry_target(target):
+            return DetectionResult(
+                artifact_type=ArtifactType.PACKAGE,
+                language=Language.UNKNOWN,
+                file_path=Path(target),
+                detection_method="registry_prefix",
+                confidence=0.95,
+            )
+
         # If it looks like a local path (starts with ./, ../, / or contains path separators)
         # but doesn't exist, don't assume it's a package.
         if any(target.startswith(p) for p in ["./", "../", "/"]) or os.path.sep in target:
@@ -244,7 +264,7 @@ class AutoDetector:
             )
 
         # If it's a simple name without extensions or slashes, it's likely a package
-        if "." not in target and "/" not in target and "\\" not in target:
+        if "." not in target and "/" not in target and "\\" not in target and not any(c.isspace() for c in target):
             return DetectionResult(
                 artifact_type=ArtifactType.PACKAGE,
                 language=Language.UNKNOWN,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import tarfile
 import tempfile
@@ -20,9 +21,13 @@ from suscheck.modules.reporting.terminal import render_findings
 ARTIFACT_HTTP_TIMEOUT_SEC = 60
 MAX_ARTIFACT_DOWNLOAD_BYTES = 50 * 1024 * 1024
 MAX_ARTIFACT_FILE_BYTES = 5 * 1024 * 1024
-_ARTIFACT_ECOSYSTEMS = ("pypi", "pip")
+_ARTIFACT_ECOSYSTEMS = ("pypi", "pip", "npm")
+NPM_REGISTRY = "https://registry.npmjs.org/"
+# npm package names: optional @scope/, lowercase, URL-safe (rules from validate-npm-package-name).
+_NPM_NAME_RE = re.compile(r"^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$")
+_NPM_VERSION_RE = re.compile(r"^[0-9A-Za-z.+_~-]+$")
 _CONFIG_SUFFIXES = (".yml", ".yaml", ".tf", ".json")
-_CODE_SUFFIXES = (".py", ".js", ".ts", ".jsx", ".tsx", ".sh", ".ps1", ".rb", ".go", ".php")
+_CODE_SUFFIXES = (".py", ".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx", ".sh", ".ps1", ".rb", ".go", ".php")
 
 
 def execute_package_trust_phase(
@@ -46,6 +51,8 @@ def execute_package_trust_phase(
     else:
         full_target = f"pypi:{target}"
 
+    trust_score: float | None = None
+    trust_findings: list[Finding] = []
     with console.status(
         f"Querying supply chain trust for {full_target}...",
         spinner="dots",
@@ -58,14 +65,17 @@ def execute_package_trust_phase(
                 code="ANALYSIS_PACKAGE_TRUST_FAILED",
             )
             console.print(f"[yellow]Supply chain trust scan skipped [{err.code}]:[/yellow] {err}")
-            return None, [], modules_updated
+            trust_res = None
 
-    if trust_res.error:
+    # Trust scoring may be unavailable (e.g. npm); the package's own code is still scanned below,
+    # and coverage reports supply_chain as skipped so the result is not mistaken for complete.
+    if trust_res is not None and trust_res.error:
         console.print(f"[yellow]Supply chain trust scan skipped:[/yellow] {trust_res.error}")
-        return None, [], modules_updated
-
-    if "supply_chain" not in modules_updated:
-        modules_updated.append("supply_chain")
+    elif trust_res is not None:
+        trust_score = trust_res.trust_score
+        trust_findings = trust_res.findings or []
+        if "supply_chain" not in modules_updated:
+            modules_updated.append("supply_chain")
 
     artifact_findings = scan_package_artifact(
         ai_deep=ai_deep,
@@ -74,8 +84,7 @@ def execute_package_trust_phase(
         modules_updated=modules_updated,
     )
 
-    combined_findings = (trust_res.findings or []) + artifact_findings
-    return trust_res.trust_score, combined_findings, modules_updated
+    return trust_score, trust_findings + artifact_findings, modules_updated
 
 
 def _safe_extract_tar(archive: tarfile.TarFile, dest: str) -> None:
@@ -170,6 +179,90 @@ def download_pypi_artifacts(name: str, version: str | None, dest: str) -> list[s
     return saved
 
 
+def _split_npm_spec(spec: str) -> tuple[str, str | None]:
+    """Split ``name``, ``name@1.2.3``, ``@scope/name`` or ``@scope/name@1.2.3``."""
+    at = spec.find("@", 1)  # skip a leading scope "@"
+    if at == -1:
+        return spec.strip(), None
+    return spec[:at].strip(), (spec[at + 1:].strip() or None)
+
+
+def _check_npm_integrity(data: bytes, dist: dict) -> None:
+    """Verify the tarball against the registry's SRI ``integrity`` (sha512) or legacy ``shasum``."""
+    import base64
+    import hashlib
+
+    integrity = str(dist.get("integrity") or "")
+    if integrity.startswith("sha512-"):
+        expected = base64.b64decode(integrity[len("sha512-"):])
+        if hashlib.sha512(data).digest() != expected:
+            raise ArtifactDownloadError("sha512 integrity mismatch for npm tarball")
+        return
+    shasum = str(dist.get("shasum") or "")
+    if shasum:
+        if hashlib.sha1(data, usedforsecurity=False).hexdigest() != shasum.lower():
+            raise ArtifactDownloadError("shasum mismatch for npm tarball")
+        return
+    raise ArtifactDownloadError("registry gave no integrity hash for this tarball; refusing to scan unverified code")
+
+
+def download_npm_artifact(name: str, version: str | None, dest: str) -> list[str]:
+    """Fetch one npm tarball straight from the registry and verify its integrity hash.
+
+    Never runs ``npm pack``/``npm install`` (those execute lifecycle scripts). The tarball URL must
+    stay on the official registry, so a tampered manifest cannot point the download elsewhere.
+    """
+    import requests
+
+    if not _NPM_NAME_RE.fullmatch(name) or len(name) > 214:
+        raise ArtifactDownloadError(f"not a valid npm package name: {name!r}")
+    tag = version or "latest"
+    if not _NPM_VERSION_RE.fullmatch(tag):
+        raise ArtifactDownloadError(f"not a valid npm version or tag: {tag!r}")
+    try:
+        resp = requests.get(f"{NPM_REGISTRY}{name}/{tag}", timeout=ARTIFACT_HTTP_TIMEOUT_SEC)
+    except requests.RequestException as e:
+        raise ArtifactDownloadError(f"npm registry request failed: {e}") from e
+    if resp.status_code != 200:
+        raise ArtifactDownloadError(f"npm registry returned HTTP {resp.status_code} for {name}@{tag}")
+
+    dist = (resp.json() or {}).get("dist") or {}
+    tarball = str(dist.get("tarball") or "")
+    if not tarball.startswith(NPM_REGISTRY):
+        raise ArtifactDownloadError(f"tarball URL is not on the npm registry: {tarball!r}")
+    if int(dist.get("unpackedSize") or 0) > MAX_ARTIFACT_DOWNLOAD_BYTES * 4:
+        raise ArtifactDownloadError("package is too large to scan")
+
+    try:
+        with requests.get(tarball, timeout=ARTIFACT_HTTP_TIMEOUT_SEC, stream=True) as file_resp:
+            if file_resp.status_code != 200:
+                raise ArtifactDownloadError(f"HTTP {file_resp.status_code} downloading {tarball}")
+            chunks, total = [], 0
+            for chunk in file_resp.iter_content(64 * 1024):
+                total += len(chunk)
+                if total > MAX_ARTIFACT_DOWNLOAD_BYTES:
+                    raise ArtifactDownloadError("tarball exceeds download size limit")
+                chunks.append(chunk)
+    except requests.RequestException as e:
+        raise ArtifactDownloadError(f"download failed for {tarball}: {e}") from e
+    data = b"".join(chunks)
+    _check_npm_integrity(data, dist)
+
+    path = os.path.join(dest, os.path.basename(tarball))
+    with open(path, "wb") as fh:
+        fh.write(data)
+    return [path]
+
+
+from suscheck.modules.supply_chain.npm_scripts import (  # noqa: E402  (re-exported)
+    NPM_INSTALL_HOOKS,
+    classify_install_scripts,
+    npm_install_script_findings,
+)
+
+__all__ = ["NPM_INSTALL_HOOKS", "classify_install_scripts", "npm_install_script_findings"]
+
+
 def _mark(modules_updated: list[str], module: str) -> None:
     if module not in modules_updated:
         modules_updated.append(module)
@@ -182,7 +275,7 @@ def scan_package_artifact(
     modules_updated: list[str],
     ai_deep: bool = False,
 ) -> list[Finding]:
-    """Download a PyPI package (wheel/sdist) and run Tier-1 static scanners on its contents.
+    """Download a PyPI (wheel/sdist) or npm (tarball) package and run Tier-1 scanners on its contents.
 
     Mutates ``modules_updated`` with the modules that produced findings.
     """
@@ -193,17 +286,21 @@ def scan_package_artifact(
         )
         return []
 
-    name, version = _split_package_spec(package_name)
+    is_npm = ecosystem.lower() == "npm"
+    name, version = _split_npm_spec(package_name) if is_npm else _split_package_spec(package_name)
     findings: list[Finding] = []
 
     try:
         with tempfile.TemporaryDirectory() as dl_dir:
             console.print(
-                f"  [dim]Downloading package artifact for {name}{'==' + version if version else ''} "
+                f"  [dim]Downloading {ecosystem.lower()} package {name}{'@' + version if version else ''} "
                 "(no build, no install)...[/dim]"
             )
             try:
-                download_pypi_artifacts(name, version, dl_dir)
+                if is_npm:
+                    download_npm_artifact(name, version, dl_dir)
+                else:
+                    download_pypi_artifacts(name, version, dl_dir)
             except ArtifactDownloadError as e:
                 console.print(f"  [yellow]Could not download package artifact: {e}[/yellow]")
                 return []
@@ -229,6 +326,8 @@ def scan_package_artifact(
                 # still covered the package (marking only on findings made clean packages "partial").
                 for module_name in ("code", "config"):
                     _mark(modules_updated, module_name)
+                if is_npm:
+                    findings.extend(npm_install_script_findings(ext_dir))
 
                 for root, _dirs, files in os.walk(ext_dir):
                     for f in files:

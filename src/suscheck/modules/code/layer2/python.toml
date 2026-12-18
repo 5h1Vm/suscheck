@@ -97,3 +97,15 @@ confidence = 0.25
 finding_type = "suspicious_behavior"
 description = "Copies the full environment. Usually benign (passing env to a subprocess), but worth correlating with outbound network calls."
 mitre_ids = ["T1082"]
+
+[[rules]]
+id = "OBF-PY-DECODED-IMPORT"
+name = "Import or attribute name decoded at runtime"
+# importlib.import_module(base64.b64decode("b3M=").decode()) / getattr(m, codecs.decode(..., "rot13"))
+# Hiding which module or function is used has no ordinary purpose; it defeats code review and scanners.
+regex = '''(?:import_module|__import__|getattr)\s*\([^)]{0,80}?(?:b64decode|b32decode|a85decode|fromhex|codecs\.decode|unhexlify|\[\s*::\s*-1\s*\]|zlib\.decompress)'''
+severity = "high"
+confidence = 0.85
+finding_type = "obfuscation"
+description = "A module or function name is decoded at runtime before being imported or called, hiding what the code does from reviewers and scanners."
+mitre_ids = ["T1027", "T1140"]

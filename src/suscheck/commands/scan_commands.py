@@ -16,7 +16,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from suscheck.core.auto_detector import AutoDetector, Language
+from suscheck.core.auto_detector import is_registry_target, AutoDetector, Language
 from suscheck.core.config_manager import ConfigManager
 from suscheck.core.finding import Finding, FindingType, ReportFormat, Severity
 from suscheck.core.pipeline import ScanPipeline
@@ -350,7 +350,9 @@ def register_scan_command(app: typer.Typer, *, console: Console, version: str):
         config_mgr = ConfigManager()
 
         if not target_path.exists() and not any(target.startswith(p) for p in ["http://", "https://"]):
-            is_likely_package = "/" not in target and "\\" not in target and "." not in target
+            is_likely_package = is_registry_target(target) or (
+                "/" not in target and "\\" not in target and "." not in target
+            )
             is_likely_openvas_network_target = openvas_enabled and "/" not in target and "\\" not in target and "." in target
             if not is_likely_package and not is_likely_openvas_network_target:
                 console.print(f"\n[bold red]FATAL: Artifact not found at source:[/bold red] {target}")
@@ -437,7 +439,7 @@ def register_scan_command(app: typer.Typer, *, console: Console, version: str):
                 modules_ran=modules_ran,
                 console=console,
             )
-            aggregator = RiskAggregator("DIRECTORY")
+            aggregator = RiskAggregator("DIRECTORY", scan_root=os.path.abspath(target))
             pri_result = aggregator.calculate(all_findings, ai_pri_delta=dir_ai_delta)
             apply_partial_scan_safety_floor(pri_result, all_findings)
             apply_ai_review_floor(pri_result, all_findings)
@@ -825,7 +827,7 @@ def register_scan_command(app: typer.Typer, *, console: Console, version: str):
             console=console,
         )
 
-        aggregator = RiskAggregator(detection.artifact_type.value)
+        aggregator = RiskAggregator(detection.artifact_type.value, scan_root=target if os.path.isdir(target) else None)
         pri_result = aggregator.calculate(
             all_findings,
             vt_dict,

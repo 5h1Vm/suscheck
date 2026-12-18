@@ -80,6 +80,49 @@ def load_rules(language: str) -> list[dict[str, Any]]:
     return rules
 
 
+_C_STYLE_EXT = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".java", ".go", ".c", ".h", ".cpp",
+                ".cs", ".php", ".rs", ".swift", ".kt", ".scala")
+_HASH_EXT = (".py", ".pyw", ".sh", ".bash", ".zsh", ".rb", ".ps1", ".pl", ".yaml", ".yml", ".toml", ".r")
+
+
+def comment_only_lines(lines: list[str], file_path: str = "") -> set[int]:
+    """1-based numbers of lines that are entirely comments (never executed).
+
+    Block comments are tracked with real state, so a line merely *starting* with ``*`` outside a
+    ``/* */`` block (valid JS: a multiplication continuation) is still scanned. Lines that mix
+    code and a comment are scanned. Unknown file types: nothing is skipped.
+    """
+    lower = file_path.lower()
+    skip: set[int] = set()
+    if lower.endswith(_HASH_EXT):
+        for n, line in enumerate(lines, start=1):
+            if line.lstrip().startswith("#"):
+                skip.add(n)
+        return skip
+    if not lower.endswith(_C_STYLE_EXT):
+        return skip
+    in_block = False
+    for n, line in enumerate(lines, start=1):
+        text = line.strip()
+        if in_block:
+            if "*/" in text:
+                in_block = False
+                if text.split("*/", 1)[1].strip():
+                    continue  # code after the block closes on this line: scan it
+            skip.add(n)
+        elif text.startswith("//"):
+            skip.add(n)
+        elif text.startswith("/*"):
+            rest = text[2:]
+            if "*/" in rest:
+                if not rest.split("*/", 1)[1].strip():
+                    skip.add(n)  # single-line /* ... */
+            else:
+                in_block = True
+                skip.add(n)
+    return skip
+
+
 def detect_plugins(
     content: str, file_path: str = "", language: str = "unknown"
 ) -> list[Finding]:
@@ -100,9 +143,11 @@ def detect_plugins(
     if not rules:
         return findings
 
+    comments = comment_only_lines(lines, file_path)
+
     for line_num, line in enumerate(lines, start=1):
         stripped = line.strip()
-        if not stripped:
+        if not stripped or line_num in comments:
             continue
 
         for rule in rules:

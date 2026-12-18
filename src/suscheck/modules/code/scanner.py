@@ -98,6 +98,14 @@ class CodeScanner:
             result.skipped_reason = "file_not_found"
             return result
 
+        from suscheck.core.risk_aggregator import is_type_declaration
+
+        if is_type_declaration(file_path):
+            # Type-only file: no runtime code, and its JSDoc is full of API examples (eval, exec...).
+            result.skipped_reason = "type_declaration"
+            result.scan_duration = time.time() - start_time
+            return result
+
         file_size = os.path.getsize(file_path)
         if file_size > self.max_file_size:
             result.errors.append(
@@ -132,6 +140,12 @@ class CodeScanner:
 
         # ── Run all detectors ─────────────────────────────
         result = self.scan_content(content, file_path=file_path, language=language)
+
+        if os.path.basename(file_path).lower() == "package.json":
+            from suscheck.modules.supply_chain.npm_scripts import manifest_install_script_findings
+
+            result.findings.extend(manifest_install_script_findings(file_path))
+            result.detectors_ran.append("npm_install_scripts")
         
         # --- Tier 2: Precision SAST (Bandit for Python) ---
         if language == "python" or file_path.lower().endswith(".py"):

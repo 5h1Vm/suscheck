@@ -11,7 +11,10 @@ mitre_ids = ["T1059"]
 [[rules]]
 id = "FUNC-EXEC"
 name = "exec() call"
-regex = '(?i)\bexec\s*\('
+# Bare exec() (Python exec, PHP exec, destructured child_process exec). Method calls such as
+# regex.exec() / RegExp.prototype.exec are string matching, not code execution; Node's
+# child_process methods have their own rule in javascript.toml.
+regex = '(?<![.\w$])exec\s*\('
 severity = "high"
 confidence = 0.65
 finding_type = "suspicious_behavior"

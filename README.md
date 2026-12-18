@@ -41,7 +41,18 @@ suscheck scan ./my-project
 
 # Scan a remote repository URL
 suscheck scan https://github.com/user/repo
+
+# Scan a package from its registry without installing it
+suscheck scan pypi:requests==2.32.3
+suscheck scan npm:@types/node@20.1.0
 ```
+
+**npm packages** are fetched from `registry.npmjs.org` only, checked against the registry's sha512
+`integrity` hash, unpacked (nothing is executed) and scanned file by file, with the LLM review if `--ai` is on.
+Install-time hooks (`preinstall` / `install` / `postinstall`) are graded: routine build steps such as
+`node-gyp rebuild` are LOW, unknown commands MEDIUM, inline code or decoding HIGH, and download-and-run
+(`curl … | sh`, `node -e` spawning processes) CRITICAL. The same check runs on any `package.json` in a local scan.
+npm trust scoring (maintainers, age, typosquatting) is not implemented yet, so npm reports show supply-chain as not run.
 
 ### Scan Profiles (Built-In)
 SusCheck currently provides four built-in profiles:
@@ -87,10 +98,10 @@ in `~/.cache/suscheck/dashboard/` and removed after 24 hours.
 
 | Score | Verdict | Action Required |
 | :--- | :--- | :--- |
-| **0 - 15** | [green]SECURE[/green] | Safe to proceed. |
-| **16 - 40** | [yellow]CAUTION[/yellow] | Minor findings. Manual review recommended. |
-| **41 - 70** | [orange]HOLD[/orange] | Significant risks detected. Wrapper blocks execution. |
-| **71 - 100** | [red]ABORT[/red] | Malicious intent or critical vulnerabilities found. |
+| **0 - 15** | 🟢 CLEAR | Safe to proceed. |
+| **16 - 40** | 🟡 CAUTION | Minor findings. Manual review recommended. |
+| **41 - 70** | 🟠 HOLD | Significant risks detected. Wrapper blocks execution. |
+| **71 - 100** | 🔴 ABORT | Malicious intent or critical vulnerabilities found. |
 
 ---
 
@@ -262,8 +273,18 @@ Files with static findings and install hooks (`setup.py`, `package.json`, shell 
 
 ### 5. Scoring notes
 - Repeated hits of one rule add `max + ½·2nd + ¼·3rd …` (bounded by 2×max): 591 `assert` statements no longer outweigh one real finding.
-- Findings in `tests/`, `docs/`, `examples/` and lock files count 30% and never trigger correlations.
-- Correlations (e.g. *Staged Attack* = network + execution) need the signals in the **same file**, on different lines.
+- Findings in `tests/`, `docs/`, `examples/`, `.devcontainer/`, lock files and TypeScript `.d.ts` declarations count 30%,
+  are capped at **10 points in total**, and never trigger correlations. Folder names are judged *inside* the scanned
+  target, so a project kept under `~/examples/` is still scored as production code.
+- Rules whose strongest hit is LOW (plain URLs, hex strings, `assert`) are context, not evidence: together they add at most **8 points**.
+  HIGH/CRITICAL findings in shipped code are never capped.
+- Correlations (e.g. *Staged Attack* = network + execution) need the signals in the **same file**, on different lines,
+  and strong evidence: a public IP literal or MEDIUM+ network finding, not just a documentation URL.
+  *Credential Exfiltration* (env/secret harvesting) completes with any outbound URL.
+- Comment lines and JSDoc are not matched by the pattern rules; `.d.ts` files are not code-scanned.
+- Calibration set (static, no AI): malicious npm dropper 100 ABORT, malicious MCP config 100 ABORT, env stealer 44 HOLD,
+  obfuscated `setup.py` 35 CAUTION (41+ HOLD with AI review); lodash, express, chalk, esbuild, is-number, @types/node 0–14 CLEAR,
+  requests 17 and itsdangerous 29 CAUTION (test keys, SHA-1).
 
 ### 6. Code quality
 SusCheck's own code is analysed by [SonarCloud](https://sonarcloud.io/project/overview?id=5h1Vm_suscheck) (Automatic Analysis on every push; settings in `.sonarcloud.properties`). The GitHub Actions workflow runs the full test suite plus the regression matrix.

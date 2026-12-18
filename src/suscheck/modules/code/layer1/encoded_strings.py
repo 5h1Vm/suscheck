@@ -185,7 +185,8 @@ def _try_xor_single_byte(data: bytes) -> Optional[tuple[str, int]]:
 
 # Pattern to detect XOR usage in code (someone doing XOR obfuscation)
 XOR_PATTERN = re.compile(
-    r'(?:\bxor\b|\^\s*0x[0-9a-fA-F]{1,2}\b|\bord\(.{0,20}\)\s*\^)',
+    # Real XOR operations only (the bare word "xor" matched function names such as lodash.xorBy).
+    r'(?:\^\s*0x[0-9a-fA-F]{1,2}\b|\bord\(.{0,20}\)\s*\^|-bxor\b|\bXor\s+(?:&H)?[0-9A-Fa-f]+\b|\bcharCodeAt\(.{0,20}\)\s*\^)',
     re.IGNORECASE,
 )
 

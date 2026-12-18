@@ -53,17 +53,36 @@ def test_execute_package_trust_phase_for_package_target(monkeypatch) -> None:
 	assert artifact_calls == ["pypi:requests"]
 
 
-def test_scan_package_artifact_skips_non_pypi_ecosystems(monkeypatch) -> None:
+def test_scan_package_artifact_skips_unsupported_ecosystems(monkeypatch) -> None:
 	def _no_download(*_args, **_kwargs):
-		raise AssertionError("PyPI download must not run for non-PyPI targets")
+		raise AssertionError("no download may run for an unsupported ecosystem")
 
 	monkeypatch.setattr("suscheck.services.analysis_service.download_pypi_artifacts", _no_download)
+	monkeypatch.setattr("suscheck.services.analysis_service.download_npm_artifact", _no_download)
 	modules: list[str] = []
 
-	findings = scan_package_artifact(full_target="npm:lodash", console=Console(record=True), modules_updated=modules)
+	findings = scan_package_artifact(full_target="cargo:serde", console=Console(record=True), modules_updated=modules)
 
 	assert findings == []
 	assert modules == []
+
+
+def test_scan_package_artifact_routes_npm_to_npm_registry(monkeypatch) -> None:
+	calls: list[tuple] = []
+
+	def _no_pypi(*_args, **_kwargs):
+		raise AssertionError("PyPI download must not run for npm targets")
+
+	def _fake_npm(name, version, _dest):
+		calls.append((name, version))
+		return []  # nothing downloaded -> scan stops cleanly
+
+	monkeypatch.setattr("suscheck.services.analysis_service.download_pypi_artifacts", _no_pypi)
+	monkeypatch.setattr("suscheck.services.analysis_service.download_npm_artifact", _fake_npm)
+
+	scan_package_artifact(full_target="npm:@types/node@20.1.0", console=Console(record=True), modules_updated=[])
+
+	assert calls == [("@types/node", "20.1.0")]
 
 
 class _FakeResponse:
@@ -166,6 +185,11 @@ def test_execute_package_trust_phase_handles_trust_exception(monkeypatch) -> Non
 			raise RuntimeError("trust backend down")
 
 	monkeypatch.setattr("suscheck.modules.supply_chain.trust_engine.TrustEngine", _Engine)
+	artifact_calls: list[str] = []
+	monkeypatch.setattr(
+		"suscheck.services.analysis_service.scan_package_artifact",
+		lambda **kw: artifact_calls.append(kw["full_target"]) or [],
+	)
 	console = Console(record=True)
 
 	trust_score, findings, modules = execute_package_trust_phase(
@@ -177,8 +201,9 @@ def test_execute_package_trust_phase_handles_trust_exception(monkeypatch) -> Non
 
 	assert trust_score is None
 	assert findings == []
-	assert modules == ["tier0"]
+	assert modules == ["tier0"]  # supply_chain not marked as covered
 	assert "ANALYSIS_PACKAGE_TRUST_FAILED" in console.export_text()
+	assert artifact_calls == ["pypi:requests"]  # the package's code is still scanned
 
 
 def test_execute_ai_triage_phase_updates_modules(monkeypatch) -> None:

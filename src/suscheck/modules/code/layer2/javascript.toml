@@ -51,9 +51,19 @@ mitre_ids = ["T1552"]
 [[rules]]
 id = "EXFIL-JS-ENV-DUMP"
 name = "Bulk environment variable harvesting"
-regex = '''JSON\s*\.\s*stringify\s*\(\s*process\.env\s*\)|Object\s*\.\s*(?:entries|keys|values|assign)\s*\(\s*(?:\{\}\s*,\s*)?process\.env\s*\)|\{\s*\.\.\.\s*process\.env\s*\}'''
+regex = '''JSON\s*\.\s*stringify\s*\([^;]*\bprocess\.env\b(?!\s*\.)|Object\s*\.\s*(?:entries|keys|values|assign)\s*\(\s*(?:\{\}\s*,\s*)?process\.env\s*\)|\{\s*\.\.\.\s*process\.env\s*\}'''
 severity = "high"
 confidence = 0.60
 finding_type = "data_exfiltration"
 description = "Reads the entire process environment (API keys, tokens, cloud credentials live here). Combined with any network send this is the classic credential-stealer pattern."
 mitre_ids = ["T1552.001", "T1082"]
+
+[[rules]]
+id = "FUNC-JS-CHILD-PROCESS"
+name = "Node child_process command execution"
+regex = '''(?:\bchild_process|\bchildProcess|\bcp|\bproc)\s*\.\s*(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|fork)\s*\(|require\s*\(\s*["'`](?:node:)?child_process["'`]\s*\)\s*\.\s*\w+\s*\('''
+severity = "high"
+confidence = 0.75
+finding_type = "suspicious_behavior"
+description = "Runs an operating-system command from Node.js. Legitimate in build tools, but the main way malicious npm packages run payloads."
+mitre_ids = ["T1059", "T1059.007"]

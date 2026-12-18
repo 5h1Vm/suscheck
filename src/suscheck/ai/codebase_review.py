@@ -90,6 +90,8 @@ def _iter_source_files(root: str) -> list[str]:
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
         for name in filenames:
             lower = name.lower()
+            if lower.endswith((".d.ts", ".d.mts", ".d.cts")):
+                continue  # type declarations: nothing executes, not worth model quota
             if lower.endswith(SOURCE_SUFFIXES) or lower in SOURCE_NAMES:
                 out.append(os.path.join(dirpath, name))
     return out

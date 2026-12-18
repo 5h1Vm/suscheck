@@ -5,6 +5,7 @@ from all modules, applying correlation bonuses, context multipliers,
 and generating a final 0-100 score and verdict.
 """
 
+import os
 import re
 from dataclasses import dataclass, field
 
@@ -17,9 +18,14 @@ REPEAT_DECAY = 0.5
 
 # Findings in test fixtures, examples and docs are real but rarely reach production at runtime.
 NON_PRODUCTION_WEIGHT = 0.3
+# Ceilings on what weak or non-shipped evidence can add, so many small signals cannot add up
+# to a verdict on their own. HIGH/CRITICAL findings in shipped code are never capped.
+NON_PRODUCTION_CAP = 10.0   # all test/docs/example/type-declaration findings together
+LOW_SIGNAL_CAP = 8.0        # all rules whose strongest hit is LOW/INFO (URLs, hex strings, asserts)
 _NON_PRODUCTION_DIRS = frozenset({
     "test", "tests", "testing", "__tests__", "spec", "specs", "fixtures", "testdata",
     "example", "examples", "docs", "doc", "samples",
+    ".devcontainer", "benchmarks", "bench",
 })
 
 
@@ -30,10 +36,20 @@ _LOCK_FILES = frozenset({
 })
 
 
+# TypeScript declaration files: types only, erased at compile time, never executed.
+TYPE_DECLARATION_SUFFIXES = (".d.ts", ".d.mts", ".d.cts")
+
+
+def is_type_declaration(file_path: str | None) -> bool:
+    return bool(file_path) and str(file_path).lower().endswith(TYPE_DECLARATION_SUFFIXES)
+
+
 def is_non_production_path(file_path: str | None) -> bool:
-    """True for test/example/docs material and generated lock files."""
+    """True for test/example/docs material, type declarations and generated lock files."""
     if not file_path:
         return False
+    if is_type_declaration(file_path):
+        return True
     parts = re.split(r"[\\/]+", file_path.lower())
     return parts[-1] in _LOCK_FILES or any(part in _NON_PRODUCTION_DIRS for part in parts[:-1])
 
@@ -61,19 +77,43 @@ CORRELATIONS: dict[str, tuple[float, str]] = {
 def _drop_same_line_network(group: list[Finding]) -> list[Finding]:
     """A URL on the same line as an execution hit (``curl URL | sh``) is that hit's own evidence,
     already scored by its rule; it must not also count as an independent network signal."""
-    exec_lines = {f.line_number for f in group if f.finding_type in _EXECUTION_TYPES and f.line_number}
+    exec_lines = {f.line_number for f in group if _is_execution(f) and f.line_number}
     return [
         f for f in group
         if not (f.finding_type in _NETWORK_TYPES and f.line_number in exec_lines)
     ]
 
 
+_SEVERITY_RANK = {Severity.INFO: 0, Severity.LOW: 1, Severity.MEDIUM: 2, Severity.HIGH: 3, Severity.CRITICAL: 4}
+
+
+def _is_strong_network(f: Finding) -> bool:
+    """Network evidence specific enough to build an attack correlation on.
+
+    A plain URL (docs link, homepage, API endpoint) is in nearly every project, so a LOW URL
+    alone is weak. A public IP literal, a C2 indicator or any MEDIUM+ network finding is strong.
+    """
+    if f.finding_type not in _NETWORK_TYPES:
+        return False
+    if f.finding_type != FindingType.NETWORK_INDICATOR:
+        return True
+    return _SEVERITY_RANK.get(f.severity, 0) >= 2 or rule_key(f.finding_id) == "NET-IPV4"
+
+
+def _is_execution(f: Finding) -> bool:
+    if f.finding_type in _EXECUTION_TYPES:
+        return True
+    # An install hook that downloads/executes is execution; "node install.js" is not evidence.
+    return f.finding_type == FindingType.INSTALL_SCRIPT_RISK and _SEVERITY_RANK.get(f.severity, 0) >= 3
+
+
 def matched_correlations(findings: list[Finding], has_low_trust: bool) -> set[str]:
     """Return the correlation patterns satisfied by one co-located group of findings."""
     types = {f.finding_type for f in findings}
-    has_network = bool(types & _NETWORK_TYPES)
+    has_any_network = bool(types & _NETWORK_TYPES)
+    has_network = any(_is_strong_network(f) for f in findings)
     has_obfuscation = bool(types & _OBFUSCATION_TYPES)
-    has_execution = bool(types & _EXECUTION_TYPES)
+    has_execution = any(_is_execution(f) for f in findings)
     has_typosquat = FindingType.TYPOSQUATTING in types
     has_secret = FindingType.SECRET_EXPOSURE in types
     has_critical = any(f.severity == Severity.CRITICAL for f in findings)
@@ -93,7 +133,8 @@ def matched_correlations(findings: list[Finding], has_low_trust: bool) -> set[st
         matched.add("COMPROMISED_REPO")
     if FindingType.MCP_OVERPRIVILEGE in types and (has_network or has_obfuscation):
         matched.add("MCP_ATTACK")
-    if FindingType.DATA_EXFILTRATION in types and has_network:
+    # Harvesting env/secrets is specific on its own, so any outbound URL completes the pattern.
+    if FindingType.DATA_EXFILTRATION in types and has_any_network:
         matched.add("CREDENTIAL_EXFILTRATION")
     return matched
 
@@ -143,8 +184,35 @@ class RiskAggregator:
         "PERF-REGRESSION",
     }
 
-    def __init__(self, artifact_type: str = "CODE"):
+    def __init__(self, artifact_type: str = "CODE", scan_root: str | None = None):
         self.artifact_type = artifact_type.upper()
+        self.scan_root = scan_root
+
+    def _relative_paths(self, findings: list[Finding]) -> dict[str, str]:
+        """Map each finding path to its path *inside the scanned target*.
+
+        Test/docs/examples detection must only look at folders within the target: a project
+        checked out under ``~/examples/`` or ``/srv/test/`` is still production code.
+        """
+        paths = {f.file_path for f in findings if f.file_path}
+        if not paths:
+            return {}
+        root = self.scan_root or None
+        if root is None:
+            try:
+                root = os.path.commonpath([os.path.abspath(p) for p in paths])
+            except ValueError:  # mixed drives / relative+absolute
+                return {p: os.path.basename(p) for p in paths}
+            if len(paths) == 1 or not os.path.isdir(root):
+                root = os.path.dirname(root) if not os.path.isdir(root) else root
+        out = {}
+        for p in paths:
+            try:
+                rel = os.path.relpath(os.path.abspath(p), os.path.abspath(root))
+            except ValueError:
+                rel = os.path.basename(p)
+            out[p] = os.path.basename(p) if rel.startswith("..") else rel
+        return out
 
     def calculate(
         self,
@@ -169,7 +237,14 @@ class RiskAggregator:
                 f"  [dim]• Normalization:[/dim] correlated [bold]{len(normalized.correlated_indicators)}[/bold] multi-module indicator cluster(s)"
             )
 
+        rel_paths = self._relative_paths(findings)
+
+        def non_production(f: Finding) -> bool:
+            return bool(f.file_path) and is_non_production_path(rel_paths.get(f.file_path, f.file_path))
+
         contributions: dict[str, list[float]] = {}
+        nonprod_contributions: dict[str, list[float]] = {}
+        rule_severity: dict[str, int] = {}
         contributing_findings = []
         for f in findings:
             if f.ai_false_positive or f.finding_id in self._NEUTRAL_FINDING_IDS:
@@ -177,17 +252,42 @@ class RiskAggregator:
 
             base = self._SEVERITY_POINTS.get(f.severity, 0)
             points = base * f.confidence
-            if is_non_production_path(f.file_path):
-                points *= NON_PRODUCTION_WEIGHT
-            contributions.setdefault(rule_key(f.finding_id), []).append(points)
+            key = rule_key(f.finding_id)
+            if non_production(f):
+                nonprod_contributions.setdefault(key, []).append(points * NON_PRODUCTION_WEIGHT)
+            else:
+                contributions.setdefault(key, []).append(points)
+                rule_severity[key] = max(rule_severity.get(key, 0), _SEVERITY_RANK.get(f.severity, 0))
             contributing_findings.append(f)
 
         base_score = 0.0
+        low_total = 0.0
+        low_rules = 0
         for key, points_list in sorted(contributions.items(), key=lambda kv: -max(kv[1])):
             rule_points = aggregate_rule_points(points_list)
+            if rule_severity.get(key, 0) <= 1:
+                low_total += rule_points
+                low_rules += 1
+                continue
             base_score += rule_points
             breakdown.append(
                 f"  [dim]•[/dim] {key} ×{len(points_list)} → [bold]{rule_points:.1f}[/bold] pts"
+            )
+        if low_rules:
+            low_points = min(low_total, LOW_SIGNAL_CAP)
+            base_score += low_points
+            capped = f" (capped from {low_total:.1f})" if low_total > LOW_SIGNAL_CAP else ""
+            breakdown.append(
+                f"  [dim]•[/dim] Low-severity context signals ({low_rules} rules) → [bold]{low_points:.1f}[/bold] pts{capped}"
+            )
+        if nonprod_contributions:
+            np_total = sum(aggregate_rule_points(v) for v in nonprod_contributions.values())
+            np_points = min(np_total, NON_PRODUCTION_CAP)
+            base_score += np_points
+            capped = f" (capped from {np_total:.1f})" if np_total > NON_PRODUCTION_CAP else ""
+            n_hits = sum(len(v) for v in nonprod_contributions.values())
+            breakdown.append(
+                f"  [dim]•[/dim] Tests/docs/examples/type declarations ({n_hits} findings) → [bold]{np_points:.1f}[/bold] pts{capped}"
             )
 
         if not contributing_findings:
@@ -230,7 +330,7 @@ class RiskAggregator:
         package_level = [f for f in findings if not f.file_path]
         per_file: dict[str, list[Finding]] = {}
         for f in findings:
-            if f.file_path and not is_non_production_path(f.file_path):
+            if f.file_path and not non_production(f):
                 per_file.setdefault(f.file_path, []).append(f)
         groups = [
             _drop_same_line_network(group) + package_level for group in per_file.values()
