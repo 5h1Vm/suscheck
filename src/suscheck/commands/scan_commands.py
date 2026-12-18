@@ -29,8 +29,16 @@ from suscheck.modules.reporting.terminal import (
     render_scan_header,
     render_verdict,
 )
-from suscheck.services.analysis_service import execute_ai_triage_phase, execute_package_trust_phase
-from suscheck.services.policy_service import apply_partial_scan_safety_floor, evaluate_scan_policy
+from suscheck.services.analysis_service import (
+    execute_ai_code_review_phase,
+    execute_ai_triage_phase,
+    execute_package_trust_phase,
+)
+from suscheck.services.policy_service import (
+    apply_ai_review_floor,
+    apply_partial_scan_safety_floor,
+    evaluate_scan_policy,
+)
 from suscheck.services.performance_service import evaluate_performance_guardrails
 from suscheck.services.report_service import export_report
 from suscheck.services.suppression_service import evaluate_suppressions, load_suppressions
@@ -135,6 +143,11 @@ def register_scan_command(app: typer.Typer, *, console: Console, version: str):
         ),
         output: Optional[Path] = typer.Option(None, "--output", "-o", help="Save report to file (optional; default prints to terminal)"),
         ai: bool = typer.Option(False, "--ai", help="Override profile: enable AI-powered triage"),
+        ai_deep: Optional[bool] = typer.Option(
+            None,
+            "--ai-deep/--no-ai-deep",
+            help="AI reads every source file of a package/repo/directory (default: on whenever AI is on)",
+        ),
         no_ai: bool = typer.Option(False, "--no-ai", help="Override profile: skip AI triage (rules-only mode)"),
         vt: bool = typer.Option(False, "--vt", help="Override profile: enable VirusTotal reputation checks"),
         no_vt: bool = typer.Option(False, "--no-vt", help="Override profile: skip VirusTotal lookups"),
@@ -241,6 +254,7 @@ def register_scan_command(app: typer.Typer, *, console: Console, version: str):
             ai_enabled = False
         if ai:
             ai_enabled = True
+        ai_deep_enabled = ai_enabled if ai_deep is None else (ai_deep and ai_enabled)
 
         vt_enabled = defaults["vt"]
         if no_vt:
@@ -364,6 +378,11 @@ def register_scan_command(app: typer.Typer, *, console: Console, version: str):
             modules_failed = list(dir_result.modules_failed)
             modules_ran = list(dir_result.modules_ran or pipeline.get_modules_ran(all_findings))
 
+            if ai_deep_enabled:
+                all_findings.extend(execute_ai_code_review_phase(
+                    root=str(target_path), findings=all_findings, modules_ran=modules_ran, console=console,
+                ))
+
             if depcheck_enabled:
                 dep_findings, dep_failed = execute_dependency_check_phase(target_dir=target, console=console)
                 if dep_findings:
@@ -410,8 +429,18 @@ def register_scan_command(app: typer.Typer, *, console: Console, version: str):
                 all_findings.extend(perf_result.findings)
             performance_trace = perf_result.trace
 
+            dir_ai_delta, modules_ran = execute_ai_triage_phase(
+                no_ai=not ai_enabled,
+                findings=all_findings,
+                target=target,
+                artifact_type="DIRECTORY",
+                modules_ran=modules_ran,
+                console=console,
+            )
             aggregator = RiskAggregator("DIRECTORY")
-            pri_result = aggregator.calculate(all_findings)
+            pri_result = aggregator.calculate(all_findings, ai_pri_delta=dir_ai_delta)
+            apply_partial_scan_safety_floor(pri_result, all_findings)
+            apply_ai_review_floor(pri_result, all_findings)
 
             modules_skipped = derive_modules_skipped(
                 artifact_type="DIRECTORY",
@@ -673,6 +702,7 @@ def register_scan_command(app: typer.Typer, *, console: Console, version: str):
 
         elif route == ScanRoute.REMOTE_REPOSITORY:
             repo_findings, modules_ran, repo_failed = execute_remote_repository_tier1_phase(
+                ai_deep=ai_deep_enabled,
                 target=target,
                 pipeline=pipeline,
                 modules_ran=modules_ran,
@@ -769,6 +799,7 @@ def register_scan_command(app: typer.Typer, *, console: Console, version: str):
             suppression_trace = []
 
         supply_chain_trust_score, trust_findings, modules_ran = execute_package_trust_phase(
+            ai_deep=ai_deep_enabled,
             target=target,
             artifact_type=detection.artifact_type.value,
             modules_ran=modules_ran,
@@ -776,6 +807,14 @@ def register_scan_command(app: typer.Typer, *, console: Console, version: str):
         )
         if trust_findings:
             all_findings.extend(trust_findings)
+
+        # The downloaded package artifact was statically scanned, so Tier 1 was not
+        # actually skipped: withdraw the skip marker so coverage is reported as complete.
+        if "package_artifact" in modules_ran:
+            all_findings = [
+                finding for finding in all_findings
+                if finding.finding_id != "PIPELINE-PACKAGE-STATIC-SKIPPED"
+            ]
 
         ai_pri_delta, modules_ran = execute_ai_triage_phase(
             no_ai=not ai_enabled,
@@ -795,6 +834,7 @@ def register_scan_command(app: typer.Typer, *, console: Console, version: str):
         )
 
         apply_partial_scan_safety_floor(pri_result, all_findings)
+        apply_ai_review_floor(pri_result, all_findings)
 
         modules_skipped = derive_modules_skipped(
             artifact_type=detection.artifact_type.value,

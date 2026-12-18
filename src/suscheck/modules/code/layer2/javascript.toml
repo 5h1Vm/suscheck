@@ -41,9 +41,19 @@ mitre_ids = ["T1189"]
 [[rules]]
 id = "WEB-JS-API-LEAK"
 name = "Hardcoded API Proxy"
-regex = '''(?i)apiKey\s*:\s*["'][A-Za-z0-0_-]{16,}["']'''
+regex = '''(?i)apiKey\s*:\s*["'][A-Za-z0-9_-]{16,}["']'''
 severity = "high"
 confidence = 0.50
-finding_type = "credential_leak"
+finding_type = "secret_exposure"
 description = "Potential API key hardcoded in client-side code. High risk of exploitation."
 mitre_ids = ["T1552"]
+
+[[rules]]
+id = "EXFIL-JS-ENV-DUMP"
+name = "Bulk environment variable harvesting"
+regex = '''JSON\s*\.\s*stringify\s*\(\s*process\.env\s*\)|Object\s*\.\s*(?:entries|keys|values|assign)\s*\(\s*(?:\{\}\s*,\s*)?process\.env\s*\)|\{\s*\.\.\.\s*process\.env\s*\}'''
+severity = "high"
+confidence = 0.60
+finding_type = "data_exfiltration"
+description = "Reads the entire process environment (API keys, tokens, cloud credentials live here). Combined with any network send this is the classic credential-stealer pattern."
+mitre_ids = ["T1552.001", "T1082"]

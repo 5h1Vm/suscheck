@@ -22,7 +22,8 @@ def derive_modules_skipped(
     if "package" in artifact_lower and "supply_chain" not in modules_ran:
         modules_skipped.append("supply_chain")
     if "package" in artifact_lower:
-        for module_name in ["code", "config", "repo", "mcp"]:
+        # MCP checks apply to MCP server manifests, not registry packages.
+        for module_name in ["code", "config", "repo"]:
             if module_name not in modules_ran:
                 modules_skipped.append(module_name)
     if "ai_triage" not in modules_ran:

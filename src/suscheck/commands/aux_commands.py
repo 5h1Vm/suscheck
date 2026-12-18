@@ -49,6 +49,9 @@ def register_aux_commands(app: typer.Typer, *, console: Console, version: str) -
         if res.error:
             console.print(f"\n[red]Trust scan failed:[/red] {res.error}")
             raise typer.Exit(1)
+        if res.trust_score is None:
+            console.print(f"\n[yellow]No trust score available for {package}.[/yellow]")
+            raise typer.Exit(1)
 
         console.print(f"\n[bold]Supply Chain Trust Score:[/bold] {res.trust_score:.1f}/10")
         if res.trust_score >= 8:

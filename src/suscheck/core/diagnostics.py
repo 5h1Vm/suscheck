@@ -225,7 +225,7 @@ class DiagnosticSuite:
                     if version_info:
                         message += f" | {version_info[:50]}"
                     self.results.append(DiagnosticResult(f"Optional: {adapter_name}", "OK", message))
-                except Exception as e:
+                except (OSError, subprocess.SubprocessError):
                     self.results.append(DiagnosticResult(f"Optional: {adapter_name}", "OK", f"Found at {path}"))
             else:
                 # Adapter not found - provide installation guidance
@@ -235,7 +235,7 @@ class DiagnosticSuite:
                     DiagnosticResult(
                         f"Optional: {adapter_name}",
                         "SKIPPED",
-                        "Not installed (disabled by default)",
+                        f"Not installed (disabled by default). {suggestion}",
                         details={"installation_url": install_url} if install_url else None,
                     )
                 )

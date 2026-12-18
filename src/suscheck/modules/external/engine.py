@@ -24,7 +24,7 @@ from typing import Optional
 from suscheck.core.finding import Finding, FindingType, Severity
 from suscheck.modules.external.hash_engine import HashEngine, HashResult
 from suscheck.modules.external.virustotal import VirusTotalClient, VirusTotalResult
-from suscheck.services.fingerprint_service import FileFingerprint, Tier0FingerprintCache, build_file_fingerprint
+from suscheck.services.fingerprint_service import Tier0FingerprintCache, build_file_fingerprint
 
 logger = logging.getLogger(__name__)
 

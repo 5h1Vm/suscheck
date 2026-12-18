@@ -245,6 +245,14 @@ def render_scan_footer(summary: ScanSummary) -> None:
         f"Modules: {modules} | Failed: {failed} | Skipped: {skipped} | Coverage: {coverage}[/dim]\n"
     )
 
+    from suscheck.modules.external.virustotal import VirusTotalClient
+
+    if VirusTotalClient.skip_reason:
+        console.print(
+            f"[yellow]⚠ Some VirusTotal lookups were skipped: {VirusTotalClient.skip_reason}. "
+            "Cached answers were still used; local analysis is unaffected.[/yellow]\n"
+        )
+
     if summary.coverage_notes:
         notes = "\n".join(f"- {note}" for note in summary.coverage_notes)
         console.print(Panel(notes, title="Coverage Notes", border_style="yellow", padding=(0, 1)))

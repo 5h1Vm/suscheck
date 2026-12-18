@@ -4,15 +4,74 @@ Detects dependency manifest files (requirements.txt, pyproject.toml)
 and runs a full supply chain trust audit on all entries.
 """
 
+import ast
 import logging
 import os
 import re
+import sys
 from typing import List
 
 from suscheck.core.finding import Finding
 from suscheck.modules.supply_chain.trust_engine import TrustEngine
 
 logger = logging.getLogger(__name__)
+
+# Python 3.10+ ships the authoritative stdlib module list.
+# Modules removed from the stdlib or renamed since Python 2. Libraries still import them inside
+# try/except fallbacks (e.g. requests: `import dummy_threading`), so they are not PyPI deps.
+_PYTHON_LEGACY_STDLIB = frozenset({
+    "dummy_threading", "cookielib", "urlparse", "urllib2", "httplib", "StringIO", "cStringIO",
+    "cPickle", "Queue", "ConfigParser", "HTMLParser", "htmlentitydefs", "Cookie", "thread",
+    "commands", "__builtin__", "imp", "asynchat", "asyncore", "distutils", "smtpd",
+})
+_PYTHON_STDLIB = frozenset(sys.stdlib_module_names) | {"__future__"} | _PYTHON_LEGACY_STDLIB
+
+_NODE_BUILTINS = frozenset({
+    "assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants",
+    "crypto", "dgram", "diagnostics_channel", "dns", "domain", "events", "fs", "http", "http2",
+    "https", "inspector", "module", "net", "os", "path", "perf_hooks", "process", "punycode",
+    "querystring", "readline", "repl", "stream", "string_decoder", "sys", "timers", "tls",
+    "trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib",
+})
+
+
+def _python_ast_imports(content: str) -> set[str] | None:
+    """Top-level module names of real import statements, or None when the source does not parse.
+
+    Unlike line regexes this ignores docstrings/comments ("from the response …") and skips
+    relative imports (``from . import x``), which are always project-local.
+    """
+    try:
+        tree = ast.parse(content)
+    except (SyntaxError, ValueError):
+        return None
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names.add(node.module.split(".")[0])
+    return names
+
+
+def _is_local_module(name: str, file_path: str, ecosystem: str) -> bool:
+    """True if ``name`` resolves to a module inside the scanned project, not a registry package.
+
+    Walks up from the importing file's directory (bounded) looking for ``name.py`` or a
+    ``name/`` package directory, which covers flat layouts, ``src/`` layouts and sibling modules.
+    """
+    if ecosystem != "pypi":
+        return False
+    directory = os.path.dirname(os.path.abspath(file_path))
+    for _ in range(4):
+        for base in (directory, os.path.join(directory, "src")):
+            if os.path.isfile(os.path.join(base, f"{name}.py")) or os.path.isdir(os.path.join(base, name)):
+                return True
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            break
+        directory = parent
+    return False
 
 class SupplyChainAuditor:
     """Orchestrates bulk dependency auditing for repositories."""
@@ -60,7 +119,11 @@ class SupplyChainAuditor:
             return []
 
         raw_candidates = set()
-        if ext == ".py":
+        python_imports = _python_ast_imports(content) if ext == ".py" else None
+        if python_imports is not None:
+            raw_candidates.update(python_imports)
+        elif ext == ".py":
+            # Fallback for files ast cannot parse (Python 2, templates): line regexes.
             # 1. 'from x ...' -> x
             matches = re.finditer(r'^\s*from\s+([a-zA-Z0-9_\-]+)', content, re.MULTILINE)
             for m in matches:
@@ -105,9 +168,14 @@ class SupplyChainAuditor:
 
         logger.debug(f"Source Auditor normalized candidates in {file_path}: {packages}")
 
-        # Filter out built-ins (simple v1 list)
-        builtins = {"os", "sys", "time", "re", "json", "math", "random", "fs", "path", "http", "stream", "crypto"}
-        packages = [p for p in packages if p and p not in builtins]
+        # Filter out the language's own standard library and the project's local modules:
+        # neither is a registry dependency, and looking them up on PyPI/npm matches
+        # unrelated squatted names (e.g. 'copy', 'urllib') and yields false positives.
+        builtins = _PYTHON_STDLIB if ecosystem == "pypi" else _NODE_BUILTINS
+        packages = [
+            p for p in packages
+            if p and p not in builtins and not _is_local_module(p, file_path, ecosystem)
+        ]
 
         for pkg in packages:
             try:
@@ -116,7 +184,7 @@ class SupplyChainAuditor:
                 
                 # Tag these as Shadow Dependencies
                 for f in result.findings:
-                    f.description = f"[SHADOW DEP] Found in code imports: {f.description}"
+                    f.description = f"[SHADOW DEP] '{pkg}' found in code imports: {f.description}"
                     f.file_path = file_path # Contextualize for Aggregator
                     findings.append(f)
             except Exception:

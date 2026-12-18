@@ -76,8 +76,8 @@ class HashEngine:
             )
 
         sha256 = hashlib.sha256()
-        md5 = hashlib.md5()
-        sha1 = hashlib.sha1()
+        md5 = hashlib.md5(usedforsecurity=False)
+        sha1 = hashlib.sha1(usedforsecurity=False)
 
         with open(path, "rb") as f:
             while True:
@@ -108,8 +108,8 @@ class HashEngine:
         """
         return HashResult(
             sha256=hashlib.sha256(data).hexdigest(),
-            md5=hashlib.md5(data).hexdigest(),
-            sha1=hashlib.sha1(data).hexdigest(),
+            md5=hashlib.md5(data, usedforsecurity=False).hexdigest(),
+            sha1=hashlib.sha1(data, usedforsecurity=False).hexdigest(),
             file_size=len(data),
             file_path=label,
         )

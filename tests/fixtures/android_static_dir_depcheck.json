@@ -1,0 +1,453 @@
+{
+  "target": "/home/user/Minor02/manual_test/android-static-analysis-main/android-static-analysis-main",
+  "artifact_type": "DIRECTORY",
+  "pri_score": 82,
+  "verdict": "abort",
+  "findings": [
+    {
+      "module": "code_scanner.encoded_strings",
+      "finding_id": "ENC-BASE64-0058",
+      "title": "Encoded base64 string",
+      "description": "Found a base64-encoded string. Decoded: zx\"\ufffd\u7acax?\u0016Z0\u000e\ufffd\"w\ufffd\u0795\ufffdz\ufffd\u0763\t\u5867\u007f\ufffd",
+      "severity": "low",
+      "finding_type": "obfuscation",
+      "confidence": 0.4,
+      "file_path": "/home/user/Minor02/manual_test/android-static-analysis-main/android-static-analysis-main/setup.sh",
+      "line_number": 58,
+      "code_snippet": "wget https://github.com/secure-software-engineering/FlowDroid/releases/download/v1.4/flowdroid-1.4.jar -O /opt/flowdroid.jar",
+      "context": "main",
+      "mitre_ids": [
+        "T1027"
+      ],
+      "evidence": {
+        "encoding": "base64",
+        "encoded": "engineering/FlowDroid/releases/download/v1",
+        "decoded": "zx\"\ufffd\u7acax?\u0016Z0\u000e\ufffd\"w\ufffd\u0795\ufffdz\ufffd\u0763\t\u5867\u007f\ufffd",
+        "full_decoded": "zx\"\ufffd\u7acax?\u0016Z0\u000e\ufffd\"w\ufffd\u0795\ufffdz\ufffd\u0763\t\u5867\u007f\ufffd",
+        "suspicious": false
+      },
+      "needs_human_review": false,
+      "review_reason": null,
+      "ai_explanation": null,
+      "ai_false_positive": false,
+      "ai_confidence": null
+    },
+    {
+      "module": "code_scanner.encoded_strings",
+      "finding_id": "ENC-BASE64-0068",
+      "title": "Encoded base64 string",
+      "description": "Found a base64-encoded string. Decoded: r\ufffd\ufffd\ufffd\ufffd\u079b)h\ufffd\u000f\ufffdz\ufffd\ufffdu\ufffd\ufffd\ufffd(^rO\ufffdzW\ufffd\ufffd\ufffd?v\ufffd'\ufffd\ufffd\ufffd\ufffd\ufffd",
+      "severity": "low",
+      "finding_type": "obfuscation",
+      "confidence": 0.4,
+      "file_path": "/home/user/Minor02/manual_test/android-static-analysis-main/android-static-analysis-main/setup.sh",
+      "line_number": 68,
+      "code_snippet": "wget https://github.com/jeremylong/DependencyCheck/releases/download/v6.3.1/dependency-check-6.3.1-release.zip -O /tmp/dependency-check.zip",
+      "context": "main",
+      "mitre_ids": [
+        "T1027"
+      ],
+      "evidence": {
+        "encoding": "base64",
+        "encoded": "com/jeremylong/DependencyCheck/releases/download/v6",
+        "decoded": "r\ufffd\ufffd\ufffd\ufffd\u079b)h\ufffd\u000f\ufffdz\ufffd\ufffdu\ufffd\ufffd\ufffd(^rO\ufffdzW\ufffd\ufffd\ufffd?v\ufffd'\ufffd\ufffd\ufffd\ufffd\ufffd",
+        "full_decoded": "r\ufffd\ufffd\ufffd\ufffd\u079b)h\ufffd\u000f\ufffdz\ufffd\ufffdu\ufffd\ufffd\ufffd(^rO\ufffdzW\ufffd\ufffd\ufffd?v\ufffd'\ufffd\ufffd\ufffd\ufffd\ufffd",
+        "suspicious": false
+      },
+      "needs_human_review": false,
+      "review_reason": null,
+      "ai_explanation": null,
+      "ai_false_positive": false,
+      "ai_confidence": null
+    },
+    {
+      "module": "code_scanner.network",
+      "finding_id": "NET-URL-0072",
+      "title": "External URL reference: http://schemas.android.com/apk/res/android",
+      "description": "Found url indicator on line 72: http://schemas.android.com/apk/res/android. Category: external_url.",
+      "severity": "low",
+      "finding_type": "network_indicator",
+      "confidence": 0.3,
+      "file_path": "/home/user/Minor02/manual_test/android-static-analysis-main/android-static-analysis-main/apk_analyzer.py",
+      "line_number": 72,
+      "code_snippet": "permission = elem.get('{http://schemas.android.com/apk/res/android}name')",
+      "context": "main",
+      "mitre_ids": [],
+      "evidence": {
+        "type": "url",
+        "value": "http://schemas.android.com/apk/res/android",
+        "category": "external_url"
+      },
+      "needs_human_review": false,
+      "review_reason": null,
+      "ai_explanation": null,
+      "ai_false_positive": false,
+      "ai_confidence": null
+    },
+    {
+      "module": "code_scanner.plugin_loader",
+      "finding_id": "FUNC-PY-SUBPROCESS-0021",
+      "title": "subprocess usage",
+      "description": "subprocess executes OS commands. Check if the command is from user input or hardcoded.",
+      "severity": "medium",
+      "finding_type": "suspicious_behavior",
+      "confidence": 0.5,
+      "file_path": "/home/user/Minor02/manual_test/android-static-analysis-main/android-static-analysis-main/apk_analyzer.py",
+      "line_number": 21,
+      "code_snippet": "subprocess.run(cmd, shell=True)",
+      "context": "main",
+      "mitre_ids": [
+        "T1059.006"
+      ],
+      "evidence": {
+        "pattern_id": "FUNC-PY-SUBPROCESS",
+        "detected_language": "python"
+      },
+      "needs_human_review": false,
+      "review_reason": null,
+      "ai_explanation": null,
+      "ai_false_positive": false,
+      "ai_confidence": null
+    },
+    {
+      "module": "code_scanner.plugin_loader",
+      "finding_id": "FUNC-PY-SUBPROCESS-0031",
+      "title": "subprocess usage",
+      "description": "subprocess executes OS commands. Check if the command is from user input or hardcoded.",
+      "severity": "medium",
+      "finding_type": "suspicious_behavior",
+      "confidence": 0.5,
+      "file_path": "/home/user/Minor02/manual_test/android-static-analysis-main/android-static-analysis-main/apk_analyzer.py",
+      "line_number": 31,
+      "code_snippet": "result = subprocess.run(cmd, shell=True, capture_output=True, text=True)",
+      "context": "main",
+      "mitre_ids": [
+        "T1059.006"
+      ],
+      "evidence": {
+        "pattern_id": "FUNC-PY-SUBPROCESS",
+        "detected_language": "python"
+      },
+      "needs_human_review": false,
+      "review_reason": null,
+      "ai_explanation": null,
+      "ai_false_positive": false,
+      "ai_confidence": null
+    },
+    {
+      "module": "code_scanner.plugin_loader",
+      "finding_id": "FUNC-PY-SUBPROCESS-0049",
+      "title": "subprocess usage",
+      "description": "subprocess executes OS commands. Check if the command is from user input or hardcoded.",
+      "severity": "medium",
+      "finding_type": "suspicious_behavior",
+      "confidence": 0.5,
+      "file_path": "/home/user/Minor02/manual_test/android-static-analysis-main/android-static-analysis-main/apk_analyzer.py",
+      "line_number": 49,
+      "code_snippet": "#     subprocess.run(cmd, shell=True)",
+      "context": "main",
+      "mitre_ids": [
+        "T1059.006"
+      ],
+      "evidence": {
+        "pattern_id": "FUNC-PY-SUBPROCESS",
+        "detected_language": "python"
+      },
+      "needs_human_review": false,
+      "review_reason": null,
+      "ai_explanation": null,
+      "ai_false_positive": false,
+      "ai_confidence": null
+    },
+    {
+      "module": "code_scanner.plugin_loader",
+      "finding_id": "FUNC-PY-SUBPROCESS-0087",
+      "title": "subprocess usage",
+      "description": "subprocess executes OS commands. Check if the command is from user input or hardcoded.",
+      "severity": "medium",
+      "finding_type": "suspicious_behavior",
+      "confidence": 0.5,
+      "file_path": "/home/user/Minor02/manual_test/android-static-analysis-main/android-static-analysis-main/apk_analyzer.py",
+      "line_number": 87,
+      "code_snippet": "subprocess.run(cmd, shell=True)",
+      "context": "main",
+      "mitre_ids": [
+        "T1059.006"
+      ],
+      "evidence": {
+        "pattern_id": "FUNC-PY-SUBPROCESS",
+        "detected_language": "python"
+      },
+      "needs_human_review": false,
+      "review_reason": null,
+      "ai_explanation": null,
+      "ai_false_positive": false,
+      "ai_confidence": null
+    },
+    {
+      "module": "code_scanner.plugin_loader",
+      "finding_id": "FUNC-PY-SUBPROCESS-0098",
+      "title": "subprocess usage",
+      "description": "subprocess executes OS commands. Check if the command is from user input or hardcoded.",
+      "severity": "medium",
+      "finding_type": "suspicious_behavior",
+      "confidence": 0.5,
+      "file_path": "/home/user/Minor02/manual_test/android-static-analysis-main/android-static-analysis-main/apk_analyzer.py",
+      "line_number": 98,
+      "code_snippet": "subprocess.run(cmd, shell=True)",
+      "context": "main",
+      "mitre_ids": [
+        "T1059.006"
+      ],
+      "evidence": {
+        "pattern_id": "FUNC-PY-SUBPROCESS",
+        "detected_language": "python"
+      },
+      "needs_human_review": false,
+      "review_reason": null,
+      "ai_explanation": null,
+      "ai_false_positive": false,
+      "ai_confidence": null
+    },
+    {
+      "module": "trust_engine",
+      "finding_id": "TRUST-ABANDONED",
+      "title": "Project Abandoned",
+      "description": "[SHADOW DEP] Found in code imports: Inactive for 419 days.",
+      "severity": "medium",
+      "finding_type": "abandoned_package",
+      "confidence": 1.0,
+      "file_path": "/home/user/Minor02/manual_test/android-static-analysis-main/android-static-analysis-main/apk_analyzer.py",
+      "line_number": null,
+      "code_snippet": null,
+      "context": "main",
+      "mitre_ids": [],
+      "evidence": {},
+      "needs_human_review": false,
+      "review_reason": null,
+      "ai_explanation": null,
+      "ai_false_positive": false,
+      "ai_confidence": null
+    },
+    {
+      "module": "trust_engine",
+      "finding_id": "TRUST-ABANDONED",
+      "title": "Project Abandoned",
+      "description": "[SHADOW DEP] Found in code imports: Inactive for 419 days.",
+      "severity": "medium",
+      "finding_type": "abandoned_package",
+      "confidence": 1.0,
+      "file_path": "/home/user/Minor02/manual_test/android-static-analysis-main/android-static-analysis-main/apk_analyzer.py",
+      "line_number": null,
+      "code_snippet": null,
+      "context": "main",
+      "mitre_ids": [],
+      "evidence": {},
+      "needs_human_review": false,
+      "review_reason": null,
+      "ai_explanation": null,
+      "ai_false_positive": false,
+      "ai_confidence": null
+    },
+    {
+      "module": "code_scanner.network",
+      "finding_id": "NET-URL-0087",
+      "title": "External URL reference: https://ibotpeaches.github.io/Apktool/",
+      "description": "Found url indicator on line 87: https://ibotpeaches.github.io/Apktool/. Category: external_url.",
+      "severity": "low",
+      "finding_type": "network_indicator",
+      "confidence": 0.3,
+      "file_path": "/home/user/Minor02/manual_test/android-static-analysis-main/android-static-analysis-main/README.md",
+      "line_number": 87,
+      "code_snippet": "- [Apktool](https://ibotpeaches.github.io/Apktool/)",
+      "context": "main",
+      "mitre_ids": [],
+      "evidence": {
+        "type": "url",
+        "value": "https://ibotpeaches.github.io/Apktool/",
+        "category": "external_url"
+      },
+      "needs_human_review": false,
+      "review_reason": null,
+      "ai_explanation": null,
+      "ai_false_positive": false,
+      "ai_confidence": null
+    },
+    {
+      "module": "code_scanner.network",
+      "finding_id": "NET-URL-0088",
+      "title": "External URL reference: https://androguard.readthedocs.io",
+      "description": "Found url indicator on line 88: https://androguard.readthedocs.io. Category: external_url.",
+      "severity": "low",
+      "finding_type": "network_indicator",
+      "confidence": 0.3,
+      "file_path": "/home/user/Minor02/manual_test/android-static-analysis-main/android-static-analysis-main/README.md",
+      "line_number": 88,
+      "code_snippet": "- [Androguard](https://androguard.readthedocs.io)",
+      "context": "main",
+      "mitre_ids": [],
+      "evidence": {
+        "type": "url",
+        "value": "https://androguard.readthedocs.io",
+        "category": "external_url"
+      },
+      "needs_human_review": false,
+      "review_reason": null,
+      "ai_explanation": null,
+      "ai_false_positive": false,
+      "ai_confidence": null
+    },
+    {
+      "module": "code_scanner.network",
+      "finding_id": "NET-URL-0090",
+      "title": "External URL reference: https://owasp.org/www-project-dependency-check/",
+      "description": "Found url indicator on line 90: https://owasp.org/www-project-dependency-check/. Category: external_url.",
+      "severity": "low",
+      "finding_type": "network_indicator",
+      "confidence": 0.3,
+      "file_path": "/home/user/Minor02/manual_test/android-static-analysis-main/android-static-analysis-main/README.md",
+      "line_number": 90,
+      "code_snippet": "- [OWASP Dependency-Check](https://owasp.org/www-project-dependency-check/)",
+      "context": "main",
+      "mitre_ids": [],
+      "evidence": {
+        "type": "url",
+        "value": "https://owasp.org/www-project-dependency-check/",
+        "category": "external_url"
+      },
+      "needs_human_review": false,
+      "review_reason": null,
+      "ai_explanation": null,
+      "ai_false_positive": false,
+      "ai_confidence": null
+    },
+    {
+      "module": "dependency_check",
+      "finding_id": "DEPCHK-DB-STATE",
+      "title": "Dependency intelligence DB state: unknown",
+      "description": "Dependency-Check tool is not installed, so DB freshness could not be evaluated.",
+      "severity": "info",
+      "finding_type": "review_needed",
+      "confidence": 0.95,
+      "file_path": "/home/user/Minor02/manual_test/android-static-analysis-main/android-static-analysis-main",
+      "line_number": null,
+      "code_snippet": null,
+      "context": "main",
+      "mitre_ids": [],
+      "evidence": {
+        "dependency_db_state": "unknown"
+      },
+      "needs_human_review": false,
+      "review_reason": null,
+      "ai_explanation": null,
+      "ai_false_positive": false,
+      "ai_confidence": null
+    },
+    {
+      "module": "pipeline",
+      "finding_id": "PIPELINE-DEPENDENCY-CHECK-SKIPPED",
+      "title": "Dependency-Check phase did not fully execute",
+      "description": "Dependency vulnerability analysis reported an execution/tooling issue. Treat dependency coverage as partial and verify dependency risk manually.",
+      "severity": "low",
+      "finding_type": "review_needed",
+      "confidence": 0.95,
+      "file_path": "/home/user/Minor02/manual_test/android-static-analysis-main/android-static-analysis-main",
+      "line_number": null,
+      "code_snippet": null,
+      "context": "main",
+      "mitre_ids": [],
+      "evidence": {
+        "phase": "dependency_check"
+      },
+      "needs_human_review": true,
+      "review_reason": "Dependency-Check phase failed",
+      "ai_explanation": null,
+      "ai_false_positive": false,
+      "ai_confidence": null
+    }
+  ],
+  "total_findings": 15,
+  "critical_count": 0,
+  "high_count": 0,
+  "medium_count": 7,
+  "low_count": 7,
+  "info_count": 1,
+  "review_count": 1,
+  "scan_duration": 2.047471284866333,
+  "modules_ran": [
+    "code",
+    "repo",
+    "tier0",
+    "dependency_check"
+  ],
+  "modules_failed": [
+    "dependency_check"
+  ],
+  "modules_skipped": [
+    "ai_triage"
+  ],
+  "coverage_complete": false,
+  "coverage_notes": [
+    "PIPELINE-DEPENDENCY-CHECK-SKIPPED: Dependency-Check phase did not fully execute",
+    "Dependency-Check DB state: unknown"
+  ],
+  "vt_result": null,
+  "trust_score": null,
+  "pri_breakdown": [
+    "[bold]Score Breakdown:[/bold]",
+    "  [dim]\u2022 Normalization:[/dim] deduplicated [bold]1[/bold] repeated finding(s)",
+    "  [dim]\u2022[/dim] Encoded base64 string \u2192 3 pts \u00d7 0.40 conf = [bold]1.2[/bold] pts",
+    "  [dim]\u2022[/dim] Encoded base64 string \u2192 3 pts \u00d7 0.40 conf = [bold]1.2[/bold] pts",
+    "  [dim]\u2022[/dim] External URL reference: http://schemas.android.com/apk/re... \u2192 3 pts \u00d7 0.30 conf = [bold]0.9[/bold] pts",
+    "  [dim]\u2022[/dim] subprocess usage \u2192 8 pts \u00d7 0.50 conf = [bold]4.0[/bold] pts",
+    "  [dim]\u2022[/dim] subprocess usage \u2192 8 pts \u00d7 0.50 conf = [bold]4.0[/bold] pts",
+    "  [dim]\u2022[/dim] subprocess usage \u2192 8 pts \u00d7 0.50 conf = [bold]4.0[/bold] pts",
+    "  [dim]\u2022[/dim] subprocess usage \u2192 8 pts \u00d7 0.50 conf = [bold]4.0[/bold] pts",
+    "  [dim]\u2022[/dim] subprocess usage \u2192 8 pts \u00d7 0.50 conf = [bold]4.0[/bold] pts",
+    "  [dim]\u2022[/dim] Project Abandoned \u2192 8 pts \u00d7 1.00 conf = [bold]8.0[/bold] pts",
+    "  [dim]\u2022[/dim] External URL reference: https://ibotpeaches.github.io/Apk... \u2192 3 pts \u00d7 0.30 conf = [bold]0.9[/bold] pts",
+    "  [dim]\u2022[/dim] External URL reference: https://androguard.readthedocs.io \u2192 3 pts \u00d7 0.30 conf = [bold]0.9[/bold] pts",
+    "  [dim]\u2022[/dim] External URL reference: https://owasp.org/www-project-dep... \u2192 3 pts \u00d7 0.30 conf = [bold]0.9[/bold] pts",
+    "  [dim]\u2022[/dim] Dependency intelligence DB state: unknown \u2192 1 pts \u00d7 0.95 conf = [bold]0.9[/bold] pts",
+    "  [dim]\u2022[/dim] Dependency-Check phase did not fully execute \u2192 3 pts \u00d7 0.95 conf = [bold]2.8[/bold] pts",
+    "  [red]\ud83d\udd25 Correlation: Evasion Attempt[/red] (Obfuscation + Network/Execution) \u2192 +[bold]15.0[/bold] pts",
+    "  [red]\ud83d\udd25 Correlation: Staged Attack[/red] (Network download + Execution) \u2192 +[bold]30.0[/bold] pts",
+    "  [bold]Total Score: 82/100[/bold]",
+    "",
+    "[dim]Informational (not scored):[/dim]",
+    "  [dim]\u2022 Dependency intelligence DB state: unknown[/dim]"
+  ],
+  "policy_action": "block",
+  "policy_trace": [
+    "coverage: block (scan coverage incomplete)",
+    "severity: warn (7 medium finding(s))",
+    "pri: block (82/100)"
+  ],
+  "suppression_trace": [],
+  "explainability_trace": [
+    "Verdict: ABORT at PRI 82/100",
+    "PRI band: abort (71-100)",
+    "Top PRI drivers:",
+    "- TRUST-ABANDONED (medium, trust_engine) contributes 8.0 pts",
+    "- FUNC-PY-SUBPROCESS-0021 (medium, code_scanner.plugin_loader) contributes 4.0 pts",
+    "- FUNC-PY-SUBPROCESS-0031 (medium, code_scanner.plugin_loader) contributes 4.0 pts",
+    "Policy gate action: block",
+    "- coverage: block (scan coverage incomplete)",
+    "- severity: warn (7 medium finding(s))",
+    "- pri: block (82/100)",
+    "Coverage / phase decisions:",
+    "- PIPELINE-DEPENDENCY-CHECK-SKIPPED: Dependency-Check phase did not fully execute",
+    "- Dependency-Check DB state: unknown",
+    "Failed modules: dependency_check"
+  ],
+  "schema_version": "1.0",
+  "performance_trace": [
+    "performance: within guardrail (2.05s <= 30.00s for default)"
+  ],
+  "trend_trace": [
+    "trend: no previous scan snapshot for this target"
+  ],
+  "optional_scanner_trace": [
+    "optional-scanners: enabled=none (all disabled-by-default)"
+  ]
+}

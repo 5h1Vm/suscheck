@@ -18,6 +18,9 @@ DEFAULT_PORT = 4173
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+ALLOWED_PROFILES = frozenset({"default", "deep", "fast", "mcp-hardening"})
+
 class DashboardRequestHandler(SimpleHTTPRequestHandler):
     """Serve dashboard assets and a real report JSON payload."""
 
@@ -34,7 +37,30 @@ class DashboardRequestHandler(SimpleHTTPRequestHandler):
             return
         super().do_GET()
 
+    def _request_is_local_and_same_origin(self) -> bool:
+        """Block cross-site requests (CSRF) and DNS rebinding against the local scan endpoint.
+
+        Any web page the user visits can fire a POST at 127.0.0.1; without these checks it could
+        trigger scans of arbitrary local files (and VirusTotal uploads, which are public).
+        """
+        host = (self.headers.get("Host") or "").split(":")[0].strip("[]").lower()
+        if host not in _LOCAL_HOSTS:
+            return False
+        origin = self.headers.get("Origin")
+        if origin is not None:
+            parsed = urlparse(origin)
+            if (parsed.hostname or "").lower() not in _LOCAL_HOSTS:
+                return False
+            if parsed.port != self.server.server_address[1]:
+                return False
+        # application/json forces a CORS preflight, which this server never approves.
+        content_type = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        return content_type == "application/json"
+
     def do_POST(self):  # noqa: N802
+        if not self._request_is_local_and_same_origin():
+            self._send_json(403, {"error": "forbidden", "message": "Cross-origin or non-JSON request refused."})
+            return
         path = urlparse(self.path).path
         if path == "/scan":
             self._run_scan()
@@ -209,12 +235,13 @@ class DashboardRequestHandler(SimpleHTTPRequestHandler):
         return target_path
 
     def _build_scan_command(self, *, target: str, profile: str, output_path: Path, flags: dict) -> list[str]:
+        if profile not in ALLOWED_PROFILES:
+            raise ValueError(f"Unknown profile {profile!r}")
         cmd = [
             sys.executable,
             "-m",
             "suscheck",
             "scan",
-            target,
             "--profile",
             profile,
             "--format",
@@ -276,6 +303,8 @@ class DashboardRequestHandler(SimpleHTTPRequestHandler):
         if flags.get("verbose", False):
             cmd.append("--verbose")
 
+        # "--" ends option parsing: a target such as "--upload-vt" stays a target, never a flag.
+        cmd.extend(["--", target])
         return cmd
 
     def _run_scan(self) -> None:
@@ -307,7 +336,11 @@ class DashboardRequestHandler(SimpleHTTPRequestHandler):
             return
 
         report_output = Path(tempfile.mkstemp(prefix="suscheck_dashboard_", suffix=".json", dir=self._runtime_dir())[1])
-        command = self._build_scan_command(target=target, profile=profile, output_path=report_output, flags=flags)
+        try:
+            command = self._build_scan_command(target=target, profile=profile, output_path=report_output, flags=flags)
+        except ValueError as exc:
+            self._send_json(400, {"error": "invalid_profile", "message": str(exc)})
+            return
         project_root = self.project_root or Path(__file__).resolve().parents[1]
 
         try:

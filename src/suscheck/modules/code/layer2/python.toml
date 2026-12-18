@@ -77,3 +77,23 @@ confidence = 0.50
 finding_type = "vulnerability"
 description = "Insecure HTML rendering detected. May lead to Cross-Site Scripting (XSS)."
 mitre_ids = ["T1189"]
+
+[[rules]]
+id = "EXFIL-PY-ENV-DUMP"
+name = "Bulk environment variable harvesting"
+regex = '''os\.environ\s*\.\s*items\s*\(|dict\s*\(\s*os\.environ\s*\)|json\s*\.\s*dumps?\s*\(\s*(?:dict\s*\(\s*)?os\.environ|for\s+\w+\s*(?:,\s*\w+\s*)?in\s+os\.environ\b(?!\s*\.\s*get)'''
+severity = "high"
+confidence = 0.60
+finding_type = "data_exfiltration"
+description = "Reads the entire process environment (API keys, tokens, cloud credentials live here). Combined with any network send this is the classic credential-stealer pattern."
+mitre_ids = ["T1552.001", "T1082"]
+
+[[rules]]
+id = "EXFIL-PY-ENV-COPY"
+name = "Environment copy"
+regex = '''os\.environ\s*\.\s*copy\s*\('''
+severity = "low"
+confidence = 0.25
+finding_type = "suspicious_behavior"
+description = "Copies the full environment. Usually benign (passing env to a subprocess), but worth correlating with outbound network calls."
+mitre_ids = ["T1082"]

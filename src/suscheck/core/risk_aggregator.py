@@ -5,10 +5,115 @@ from all modules, applying correlation bonuses, context multipliers,
 and generating a final 0-100 score and verdict.
 """
 
+import re
 from dataclasses import dataclass, field
 
 from suscheck.core.finding import Finding, FindingType, Severity, Verdict
 from suscheck.core.finding_normalizer import normalize_findings
+
+
+_LINE_SUFFIX = re.compile(r"-\d{4,}$")
+REPEAT_DECAY = 0.5
+
+# Findings in test fixtures, examples and docs are real but rarely reach production at runtime.
+NON_PRODUCTION_WEIGHT = 0.3
+_NON_PRODUCTION_DIRS = frozenset({
+    "test", "tests", "testing", "__tests__", "spec", "specs", "fixtures", "testdata",
+    "example", "examples", "docs", "doc", "samples",
+})
+
+
+# Generated dependency manifests: full of hashes and registry URLs by design.
+_LOCK_FILES = frozenset({
+    "uv.lock", "poetry.lock", "pipfile.lock", "pdm.lock", "package-lock.json", "yarn.lock",
+    "pnpm-lock.yaml", "npm-shrinkwrap.json", "cargo.lock", "go.sum", "composer.lock", "gemfile.lock",
+})
+
+
+def is_non_production_path(file_path: str | None) -> bool:
+    """True for test/example/docs material and generated lock files."""
+    if not file_path:
+        return False
+    parts = re.split(r"[\\/]+", file_path.lower())
+    return parts[-1] in _LOCK_FILES or any(part in _NON_PRODUCTION_DIRS for part in parts[:-1])
+
+
+_NETWORK_TYPES = frozenset({FindingType.NETWORK_INDICATOR, FindingType.C2_INDICATOR, FindingType.C2_COMMUNICATION})
+_OBFUSCATION_TYPES = frozenset({
+    FindingType.ENCODED_PAYLOAD, FindingType.OBFUSCATION, FindingType.EVASION,
+    FindingType.POLYGLOT, FindingType.FILE_MISMATCH,
+})
+_EXECUTION_TYPES = frozenset({FindingType.SUSPICIOUS_BEHAVIOR, FindingType.DANGEROUS_FUNCTION, FindingType.REVERSE_SHELL})
+
+# name -> (bonus points, breakdown label)
+CORRELATIONS: dict[str, tuple[float, str]] = {
+    "EVASION_ATTEMPT": (15.0, "Evasion Attempt (Obfuscation + Network/Execution)"),
+    "STAGED_ATTACK": (30.0, "Staged Attack (Network download + Execution)"),
+    "TROJAN_PACKAGE": (25.0, "Trojan Package (Typosquat + Malicious Behavior)"),
+    "MALICIOUS_RELEASE": (30.0, "Malicious Release (Low Trust + Critical findings)"),
+    "SUPPLY_CHAIN_COMPROMISE": (20.0, "Supply Chain Compromise (Typosquat + Obfuscation)"),
+    "COMPROMISED_REPO": (15.0, "Compromised Repository (Secret + Suspect Activity)"),
+    "MCP_ATTACK": (25.0, "MCP Attack Pattern (MCP Risk + Network/Evasion)"),
+    "CREDENTIAL_EXFILTRATION": (35.0, "Credential Exfiltration (Env/Secret Harvesting + Network)"),
+}
+
+
+def _drop_same_line_network(group: list[Finding]) -> list[Finding]:
+    """A URL on the same line as an execution hit (``curl URL | sh``) is that hit's own evidence,
+    already scored by its rule; it must not also count as an independent network signal."""
+    exec_lines = {f.line_number for f in group if f.finding_type in _EXECUTION_TYPES and f.line_number}
+    return [
+        f for f in group
+        if not (f.finding_type in _NETWORK_TYPES and f.line_number in exec_lines)
+    ]
+
+
+def matched_correlations(findings: list[Finding], has_low_trust: bool) -> set[str]:
+    """Return the correlation patterns satisfied by one co-located group of findings."""
+    types = {f.finding_type for f in findings}
+    has_network = bool(types & _NETWORK_TYPES)
+    has_obfuscation = bool(types & _OBFUSCATION_TYPES)
+    has_execution = bool(types & _EXECUTION_TYPES)
+    has_typosquat = FindingType.TYPOSQUATTING in types
+    has_secret = FindingType.SECRET_EXPOSURE in types
+    has_critical = any(f.severity == Severity.CRITICAL for f in findings)
+
+    matched: set[str] = set()
+    if has_obfuscation and (has_network or has_execution):
+        matched.add("EVASION_ATTEMPT")
+    if has_network and has_execution:
+        matched.add("STAGED_ATTACK")
+    if has_typosquat and (has_execution or has_network):
+        matched.add("TROJAN_PACKAGE")
+    if has_low_trust and has_critical:
+        matched.add("MALICIOUS_RELEASE")
+    if has_typosquat and has_obfuscation:
+        matched.add("SUPPLY_CHAIN_COMPROMISE")
+    if has_secret and (has_execution or has_network):
+        matched.add("COMPROMISED_REPO")
+    if FindingType.MCP_OVERPRIVILEGE in types and (has_network or has_obfuscation):
+        matched.add("MCP_ATTACK")
+    if FindingType.DATA_EXFILTRATION in types and has_network:
+        matched.add("CREDENTIAL_EXFILTRATION")
+    return matched
+
+
+def rule_key(finding_id: str) -> str:
+    """Group repeated hits of one rule: 'FUNC-SYSTEM-0073' -> 'FUNC-SYSTEM'."""
+    return _LINE_SUFFIX.sub("", finding_id or "UNKNOWN")
+
+
+def aggregate_rule_points(points: list[float]) -> float:
+    """Combine the point values of every hit of ONE rule into that rule's contribution.
+
+    ``points`` holds severity_points × confidence for each hit (e.g. 591 Bandit
+    'assert_used' hits of 2.7 each). The result is added to the base score once per rule.
+    """
+    # Strongest hit counts in full; each further hit counts half as much as the previous one
+    # (max + ½·2nd + ¼·3rd …). Bounded by 2 × max, so 591 assert statements can never outweigh
+    # a single critical finding, while a second independent hit still raises the score.
+    ordered = sorted(points, reverse=True)
+    return sum(p * (REPEAT_DECAY ** i) for i, p in enumerate(ordered))
 
 
 @dataclass
@@ -64,7 +169,7 @@ class RiskAggregator:
                 f"  [dim]• Normalization:[/dim] correlated [bold]{len(normalized.correlated_indicators)}[/bold] multi-module indicator cluster(s)"
             )
 
-        base_score = 0.0
+        contributions: dict[str, list[float]] = {}
         contributing_findings = []
         for f in findings:
             if f.ai_false_positive or f.finding_id in self._NEUTRAL_FINDING_IDS:
@@ -72,14 +177,17 @@ class RiskAggregator:
 
             base = self._SEVERITY_POINTS.get(f.severity, 0)
             points = base * f.confidence
-            base_score += points
+            if is_non_production_path(f.file_path):
+                points *= NON_PRODUCTION_WEIGHT
+            contributions.setdefault(rule_key(f.finding_id), []).append(points)
             contributing_findings.append(f)
-            
-            # Format title up to 60 chars properly
-            short_title = f.title if len(f.title) < 60 else f"{f.title[:57]}..."
+
+        base_score = 0.0
+        for key, points_list in sorted(contributions.items(), key=lambda kv: -max(kv[1])):
+            rule_points = aggregate_rule_points(points_list)
+            base_score += rule_points
             breakdown.append(
-                f"  [dim]•[/dim] {short_title} → "
-                f"{base} pts × {f.confidence:.2f} conf = [bold]{points:.1f}[/bold] pts"
+                f"  [dim]•[/dim] {key} ×{len(points_list)} → [bold]{rule_points:.1f}[/bold] pts"
             )
 
         if not contributing_findings:
@@ -108,58 +216,35 @@ class RiskAggregator:
             context_multiplier = 0.3
             ctx_reason = "documentation (minimal risk)"
 
-        if context_multiplier != 1.0:
+        if abs(context_multiplier - 1.0) > 1e-9:
             adjustment = score * context_multiplier - score
             score *= context_multiplier
             breakdown.append(f"  [yellow]⚡ Context Multiplier ({ctx_reason})[/yellow] → x{context_multiplier} (added [bold]{adjustment:.1f}[/bold] pts)")
 
         # ── Step 4: Correlation Bonuses ───────────────────────────────────────
+        # Correlations require the signals to co-occur in ONE file (a dropper downloads and
+        # executes in the same place). Package-level findings without a file (typosquat, trust)
+        # join every file's check. Test/example/docs files never trigger correlations.
         correlation_score = 0.0
-        
-        # Gather states
-        has_network = any(f.finding_type in (FindingType.NETWORK_INDICATOR, FindingType.C2_INDICATOR, FindingType.C2_COMMUNICATION) for f in findings)
-        has_obfuscation = any(f.finding_type in (FindingType.ENCODED_PAYLOAD, FindingType.OBFUSCATION, FindingType.EVASION, FindingType.POLYGLOT, FindingType.FILE_MISMATCH) for f in findings)
-        has_execution = any(f.finding_type in (FindingType.SUSPICIOUS_BEHAVIOR, FindingType.DANGEROUS_FUNCTION, FindingType.REVERSE_SHELL) for f in findings)
-        has_typosquat = any(f.finding_type == FindingType.TYPOSQUATTING for f in findings)
         has_low_trust = trust_score is not None and trust_score < 4.0
-        
-        # 1. EVASION_ATTEMPT (Obfuscation + malicious execution/network) (+15)
-        if has_obfuscation and (has_network or has_execution):
-            correlation_score += 15.0
-            breakdown.append("  [red]🔥 Correlation: Evasion Attempt[/red] (Obfuscation + Network/Execution) → +[bold]15.0[/bold] pts")
+        package_level = [f for f in findings if not f.file_path]
+        per_file: dict[str, list[Finding]] = {}
+        for f in findings:
+            if f.file_path and not is_non_production_path(f.file_path):
+                per_file.setdefault(f.file_path, []).append(f)
+        groups = [
+            _drop_same_line_network(group) + package_level for group in per_file.values()
+        ] or [package_level]
 
-        # 2. STAGED_ATTACK (Network download + Execution) (+30)
-        if has_network and has_execution:
-            correlation_score += 30.0
-            breakdown.append("  [red]🔥 Correlation: Staged Attack[/red] (Network download + Execution) → +[bold]30.0[/bold] pts")
+        fired: dict[str, str] = {}
+        for group in groups:
+            for name in matched_correlations(group, has_low_trust):
+                fired.setdefault(name, "")
 
-        # 3. TROJAN_PACKAGE (Typosquatting + Malicious Behavior) (+25)
-        if has_typosquat and (has_execution or has_network):
-            correlation_score += 25.0
-            breakdown.append("  [red]🔥 Correlation: Trojan Package[/red] (Typosquat + Malicious Behavior) → +[bold]25.0[/bold] pts")
-
-        # 4. MALICIOUS_RELEASE (Low Trust + Critical Findings) (+30)
-        has_critical = any(f.severity == Severity.CRITICAL for f in findings)
-        if has_low_trust and has_critical:
-            correlation_score += 30.0
-            breakdown.append("  [red]🔥 Correlation: Malicious Release[/red] (Low Trust + Critical findings) → +[bold]30.0[/bold] pts")
-
-        # 5. SUPPLY_CHAIN_COMPROMISE (Typosquat + Obfuscation) (+20) - Aligned with CP1a
-        if has_typosquat and has_obfuscation:
-            correlation_score += 20.0
-            breakdown.append("  [red]🔥 Correlation: Supply Chain Compromise[/red] (Typosquat + Obfuscation) → +[bold]20.0[/bold] pts")
-
-        # 6. COMPROMISED_REPO (Secret + Suspicious behavior) (+15)
-        has_secret = any(f.finding_type == FindingType.SECRET_EXPOSURE for f in findings)
-        if has_secret and (has_execution or has_network):
-            correlation_score += 15.0
-            breakdown.append("  [red]🔥 Correlation: Compromised Repository[/red] (Secret + Suspect Activity) → +[bold]15.0[/bold] pts")
-
-        # 7. MCP_ATTACK (MCP Over-privilege + Lateral/Proxy signals) (+25)
-        has_mcp_risk = any(f.finding_type == FindingType.MCP_OVERPRIVILEGE for f in findings)
-        if has_mcp_risk and (has_network or has_obfuscation):
-            correlation_score += 25.0
-            breakdown.append("  [red]🔥 Correlation: MCP Attack Pattern[/red] (MCP Risk + Network/Evasion) → +[bold]25.0[/bold] pts")
+        for name, (points, label) in CORRELATIONS.items():
+            if name in fired:
+                correlation_score += points
+                breakdown.append(f"  [red]🔥 Correlation: {label}[/red] → +[bold]{points:.1f}[/bold] pts")
 
         score += correlation_score
 
@@ -236,7 +321,7 @@ class RiskAggregator:
 
         # ── Step 7: AI Adjustment (max ±15 per Checkpoint 1a) ─────────────────
         ai_adj = max(-15.0, min(15.0, float(ai_pri_delta)))
-        if ai_adj != 0.0:
+        if abs(ai_adj) > 1e-9:
             score += ai_adj
             breakdown.append(
                 f"  [magenta]🤖 AI Triage Adjustment[/magenta] → [bold]{ai_adj:+.1f}[/bold] pts"

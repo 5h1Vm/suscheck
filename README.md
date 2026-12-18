@@ -2,6 +2,9 @@
 
 **SusCheck** is a modular, high-fidelity security orchestration platform designed to audit code, configurations, and supply chains *before* execution. High-performance security for modern DevOps workflows.
 
+[![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=5h1Vm_suscheck&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=5h1Vm_suscheck)
+[![Regression Matrix](https://github.com/5h1Vm/suscheck/actions/workflows/regression-matrix.yml/badge.svg)](https://github.com/5h1Vm/suscheck/actions/workflows/regression-matrix.yml)
+
 > "Don't execute what you haven't audited. Zero-trust starts at the command line."
 
 ---
@@ -12,7 +15,7 @@ SusCheck moves security to the **point of intent**. Whether you are cloning a re
 
 ### Platform Key Pillars
 1. **Multi-Engine Orchestration**: Unified interface for Semgrep, Bandit, Checkov, KICS, Gitleaks, and OWASP Dependency-Check.
-2. **AI-Driven Triage**: Context-aware risk adjustment using advanced LLM analysis (Groq, Anthropic, Gemini).
+2. **AI Code Review + Triage**: the model reads *every* source file of a package/repo/directory and explains behaviour (NVIDIA NIM by default; Groq, OpenRouter, Mistral, Anthropic, Gemini, Ollama also supported). AI can add evidence but can never silently clear high-impact findings.
 3. **9-Category Supply Chain Trust**: Deep auditing of package metadata, typosquatting, and registry health.
 4. **Recursive Decoding**: Intelligent unwrapping of obfuscated payloads and multi-stage droppers.
 5. **Transitive Dependency Chain**: Automated tracking of the entire 'phantom' supply chain.
@@ -25,7 +28,7 @@ SusCheck executes a deterministic 10-step algorithm to derive the PRI:
 
 1.  **Tier 0 (Reputation)**: VirusTotal, AbuseIPDB, and registry-level health checks.
 2.  **Tier 1 (Static Analysis)**: Deep scan using Semgrep, Bandit, Checkov/KICS, and optional OWASP Dependency-Check.
-3.  **Tier 2 (AI Adjustment)**: Intelligent triage to reduce false positives and identify complex logic bombs.
+3.  **Tier 2 (AI)**: per-file AI code review of the whole codebase, then triage of all findings (bounded ±15 PRI, see *AI safety rules* below).
 
 ---
 
@@ -47,8 +50,7 @@ SusCheck currently provides four built-in profiles:
 3. `fast`
 4. `mcp-hardening`
 
-See full profile defaults and toggle precedence in:
-`../Checkpoints/docs/scan_profiles.md`
+See full profile defaults and toggle precedence in `PROFILE_DEFAULTS` (`src/suscheck/commands/scan_commands.py`).
 
 Custom user-defined profiles are planned, but not yet implemented.
 
@@ -81,9 +83,16 @@ suscheck clone https://github.com/unsafe/exploit-poc
 
 ### 1. Installation
 ```bash
-git clone https://github.com/shivam/suscheck
+git clone https://github.com/5h1Vm/suscheck
 cd suscheck
 bash setup.sh
+```
+
+> **Platform:** run SusCheck on Linux, macOS or **WSL** on Windows. On native Windows `python-magic` needs `libmagic`, and without it file-type detection hangs.
+
+Run the tests:
+```bash
+PYTHONPATH=src .venv/bin/python -m pytest -q
 ```
 
 ### 1.1 KICS Local Binary (Script-Only)
@@ -210,9 +219,39 @@ Notes:
 - Default behavior remains unchanged when Nuclei is not explicitly enabled.
 
 ### 3. API Keys (optional but recommended)
-Add these to your `.env` for Tier 0 and Tier 2 capabilities:
-- `SUSCHECK_AI_API_KEY`: For AI Triage
-- `SUSCHECK_VT_API_KEY`: For VirusTotal Reputation
+Copy `.env.example` to `.env` (never commit `.env`). Keys used:
+
+| Variable | Purpose |
+| :--- | :--- |
+| `SUSCHECK_AI_PROVIDER`, `SUSCHECK_AI_MODEL` | AI provider/model, e.g. `nvidia` + `qwen/qwen4-35b-a3b` |
+| `SUSCHECK_AI_FALLBACK_PROVIDER`, `SUSCHECK_AI_FALLBACK_MODEL` | Second model; `nvidia-fallback` = same keys, other model |
+| `NVIDIA_API_KEYS` | One or more NVIDIA NIM keys, comma-separated; rotated per request and on HTTP 429 |
+| `SUSCHECK_AI_RPM`, `SUSCHECK_AI_REVIEW_MAX_FILES` | Deep-review pacing (default 40 req/min per key) and file cap (default 300) |
+| `SUSCHECK_VT_KEY` | VirusTotal hash reputation (hash lookups only; uploads need `--upload-vt`) |
+| `SUSCHECK_ABUSEIPDB_KEY` | IP reputation |
+| `SUSCHECK_NVD_KEY` | Faster OWASP Dependency-Check NVD updates |
+| `SUSCHECK_GITHUB_TOKEN` | Optional; only checked by `suscheck diagnostics` (read-only, public-repo scope is enough) |
+
+### 4. AI deep review
+```bash
+suscheck scan requests --ai              # package: AI reads every file of the wheel + sdist
+suscheck scan ./my-project --ai          # directory
+suscheck scan ./my-project --ai --no-ai-deep   # triage only, no per-file review
+```
+Files with static findings and install hooks (`setup.py`, `package.json`, shell scripts) are reviewed first; identical files are reviewed once. With 3 NVIDIA keys the review runs at about 108 requests/min (the `requests` package, 43 files, takes ~100 s).
+
+**AI safety rules** (scanned code reaches the model, so it is treated as a prompt-injection channel):
+- AI review findings are `REVIEW_NEEDED`, capped at confidence 0.75, and never trigger correlation bonuses: a hallucination cannot ABORT a target by itself.
+- A confident AI *malicious* verdict raises the score to at least **41 (HOLD)** for human review, so malware that only the AI noticed never scores CLEAR.
+- Triage may not mark critical or malicious-intent findings (exfiltration, reverse shell, C2, persistence, typosquat …) as false positives, and may not lower the score while one stands; it can only flag them for human review.
+
+### 5. Scoring notes
+- Repeated hits of one rule add `max + ½·2nd + ¼·3rd …` (bounded by 2×max): 591 `assert` statements no longer outweigh one real finding.
+- Findings in `tests/`, `docs/`, `examples/` and lock files count 30% and never trigger correlations.
+- Correlations (e.g. *Staged Attack* = network + execution) need the signals in the **same file**, on different lines.
+
+### 6. Code quality
+SusCheck's own code is analysed by [SonarCloud](https://sonarcloud.io/project/overview?id=5h1Vm_suscheck) (Automatic Analysis on every push; settings in `.sonarcloud.properties`). The GitHub Actions workflow runs the full test suite plus the regression matrix.
 
 ---
 

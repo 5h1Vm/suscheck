@@ -148,7 +148,7 @@ function normalizeReport(report) {
 }
 
 function extractModules(report) {
-  return [...new Set((report.findings || []).map((finding) => finding.module || 'unknown'))].sort();
+  return [...new Set((report.findings || []).map((finding) => finding.module || 'unknown'))].sort((a, b) => a.localeCompare(b));
 }
 
 function syncModuleVisibility(report) {
@@ -392,7 +392,7 @@ function applyAutoRefreshTimer() {
 
   state.refreshTimer = setInterval(() => {
     if (state.sourceMode === 'server') {
-      loadServerReport(false);
+      loadServerReport(false).catch(console.error);
     }
   }, state.refreshSeconds * 1000);
 }
@@ -585,7 +585,7 @@ function initializeControls() {
   byId('report-file-input').addEventListener('change', (event) => {
     const file = event.target.files && event.target.files[0];
     if (file) {
-      loadReportFromFile(file);
+      loadReportFromFile(file).catch(console.error);
     }
     event.target.value = '';
   });
@@ -697,7 +697,7 @@ function init() {
   byId('refresh-interval').value = String(state.refreshSeconds);
 
   applyAutoRefreshTimer();
-  loadServerReport(true);
+  loadServerReport(true).catch(console.error);
 }
 
 init();

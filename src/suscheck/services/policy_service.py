@@ -22,6 +22,28 @@ def apply_partial_scan_safety_floor(pri_result: PRIScore, findings: list[Finding
         )
 
 
+AI_MALICIOUS_FLOOR = 41  # lowest HOLD score
+
+
+def apply_ai_review_floor(pri_result: PRIScore, findings: list[Finding]) -> None:
+    """A confident AI "malicious" verdict forces human review (HOLD), never an automatic ABORT.
+
+    AI findings are capped in the PRI so a hallucination cannot block a target outright; this
+    floor keeps the opposite failure (malware that only the AI noticed scoring CLEAR) impossible.
+    """
+    ai_malicious = [
+        f for f in findings
+        if f.finding_id == "AI-REVIEW-MALICIOUS" and not f.ai_false_positive
+    ]
+    if ai_malicious and pri_result.score < AI_MALICIOUS_FLOOR:
+        pri_result.score = AI_MALICIOUS_FLOOR
+        pri_result.verdict = Verdict.HOLD
+        pri_result.breakdown.append(
+            f"  [yellow]⚠ AI Review Floor[/yellow] -> {len(ai_malicious)} file(s) judged malicious by AI; "
+            f"raised to [bold]{AI_MALICIOUS_FLOOR}/100[/bold] (HOLD) for human review"
+        )
+
+
 def should_block_on_partial_coverage(summary: ScanSummary, force: bool) -> bool:
     """Shared wrapper decision: partial coverage requires explicit override."""
     return (not summary.coverage_complete) and (not force)
@@ -96,11 +118,14 @@ def evaluate_wrapper_policy(
     force: bool,
     allow_pri_max: int,
 ) -> WrapperPolicyDecision:
-    """Evaluate shared policy outcomes for wrappers with command-specific PRI threshold."""
-    block_partial = should_block_on_partial_coverage(summary, force)
+    """Evaluate shared policy outcomes for wrappers with command-specific PRI threshold.
+
+    Partial coverage always blocks unless forced. Optional-module gaps (AI triage,
+    MCP dynamic) never make coverage partial: see derive_coverage_contract().
+    """
     pri_above_threshold = summary.pri_score > allow_pri_max
     return WrapperPolicyDecision(
-        block_partial_coverage=block_partial,
+        block_partial_coverage=should_block_on_partial_coverage(summary, force),
         block_on_pri_threshold=(pri_above_threshold and not force),
         warn_forced_override=(pri_above_threshold and force),
     )

@@ -21,6 +21,8 @@ def api_key_for_provider(provider_id: str) -> str:
     chains: dict[str, tuple[str, ...]] = {
         "openai": ("OPENAI_API_KEY", "SUSCHECK_AI_KEY"),
         "groq": ("GROQ_API_KEY", "SUSCHECK_AI_KEY"),
+        # NVIDIA NIM: several comma-separated keys are rotated per request (see OpenAICompatProvider).
+        "nvidia": ("NVIDIA_API_KEYS", "NVIDIA_API_KEY", "SUSCHECK_NVIDIA_KEY", "SUSCHECK_AI_KEY"),
         "anthropic": ("ANTHROPIC_API_KEY", "SUSCHECK_AI_KEY"),
         "openrouter": ("OPENROUTER_API_KEY", "SUSCHECK_AI_KEY"),
         "mistral": ("MISTRAL_API_KEY", "SUSCHECK_AI_KEY"),

@@ -20,3 +20,9 @@ build/
 .coverage
 .venv/
 .DS_Store
+
+# Runtime state (never commit)
+.suscheck/cache/
+.suscheck/history/
+dashboards/.runtime/
+coverage.xml

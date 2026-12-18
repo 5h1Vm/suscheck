@@ -54,7 +54,7 @@ class ReportGenerator:
 
         lines.append("### Score Breakdown")
         import re
-        tag_re = re.compile(r'\[/?(?:bold|red|yellow|green|blue|magenta|dim|cyan|white|black|yellow|orange|gray|grey|underline|italic|strike|inverse|link|/|)\]')
+        tag_re = re.compile(r'\[/?(?:bold|red|yellow|green|blue|magenta|dim|cyan|white|black|orange|gray|grey|underline|italic|strike|inverse|link|/|)\]')
         
         for step in summary.pri_breakdown:
             # Clean up rich formatting tags for markdown
@@ -155,7 +155,7 @@ class ReportGenerator:
 
         breakdown_html = ""
         import re
-        tag_re = re.compile(r'\[/?(?:bold|red|yellow|green|blue|magenta|dim|cyan|white|black|yellow|orange|gray|grey|underline|italic|strike|inverse|link|/|)\]')
+        tag_re = re.compile(r'\[/?(?:bold|red|yellow|green|blue|magenta|dim|cyan|white|black|orange|gray|grey|underline|italic|strike|inverse|link|/|)\]')
         
         for step in summary.pri_breakdown:
             # Clean up rich formatting tags for HTML

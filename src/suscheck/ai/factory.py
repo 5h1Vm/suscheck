@@ -20,6 +20,7 @@ _OPENAI_COMPAT_IDS = frozenset(
     {
         "openai",
         "groq",
+        "nvidia",
         "openrouter",
         "mistral",
         "cerebras",
@@ -28,10 +29,33 @@ _OPENAI_COMPAT_IDS = frozenset(
 )
 
 
+def _model_for_provider(pid: str) -> str:
+    """Model ids are provider-specific: never reuse the primary model on another provider.
+
+    Primary provider -> SUSCHECK_AI_MODEL, fallback provider -> SUSCHECK_AI_FALLBACK_MODEL,
+    anything else -> "" (provider reports not configured and is skipped).
+    """
+    primary = os.environ.get("SUSCHECK_AI_PROVIDER", "").strip().lower()
+    fallback = os.environ.get("SUSCHECK_AI_FALLBACK_PROVIDER", "").strip().lower()
+    if pid == primary:
+        return os.environ.get("SUSCHECK_AI_MODEL", "").strip()
+    if pid == fallback:
+        return os.environ.get("SUSCHECK_AI_FALLBACK_MODEL", "").strip()
+    return ""
+
+
+_FALLBACK_SUFFIX = "-fallback"
+
+
 def create_ai_provider(name: str | None = None) -> AIProvider:
-    """Build provider from name or env. Never returns None."""
-    pid = (name or os.environ.get("SUSCHECK_AI_PROVIDER", "none")).strip().lower()
-    model = os.environ.get("SUSCHECK_AI_MODEL", "").strip()
+    """Build provider from name or env. Never returns None.
+
+    ``<provider>-fallback`` (e.g. ``nvidia-fallback``) is the same provider and keys with the
+    fallback model, so one provider can fall back to a second model.
+    """
+    requested = (name or os.environ.get("SUSCHECK_AI_PROVIDER", "none")).strip().lower()
+    model = _model_for_provider(requested)
+    pid = requested[: -len(_FALLBACK_SUFFIX)] if requested.endswith(_FALLBACK_SUFFIX) else requested
 
     if pid in ("none", "", "off"):
         return NoneProvider()
@@ -49,7 +73,7 @@ def create_ai_provider(name: str | None = None) -> AIProvider:
 
     if pid in _OPENAI_COMPAT_IDS:
         base = default_base_for_provider(pid)
-        return OpenAICompatProvider(name=pid, api_key=key, model=model, base_url=base)
+        return OpenAICompatProvider(name=requested, api_key=key, model=model, base_url=base)
 
     if name: # If specifically requested but not matched
          return NoneProvider()
@@ -66,8 +90,13 @@ def get_available_providers() -> list[str]:
         if p.is_configured():
             available.append(pid)
     # 2. Check OpenAI-compat group
-    for pid in _OPENAI_COMPAT_IDS:
+    for pid in sorted(_OPENAI_COMPAT_IDS):
         p = create_ai_provider(pid)
         if p.is_configured():
             available.append(pid)
+    # 3. Explicit fallback (may be a "<provider>-fallback" alias with its own model)
+    fallback = os.environ.get("SUSCHECK_AI_FALLBACK_PROVIDER", "").strip().lower()
+    if fallback and fallback not in ("none", "off") and fallback not in available:
+        if create_ai_provider(fallback).is_configured():
+            available.append(fallback)
     return available

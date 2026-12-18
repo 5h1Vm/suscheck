@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import tempfile
@@ -270,14 +271,18 @@ def execute_local_file_tier1_phase(
                 console.print(f"  [dim]Querying VirusTotal for {min(3, len(unique_urls))} URLs...[/dim]")
                 for url in list(unique_urls)[:3]:
                     vt_res = vt_client.lookup_url(url)
-                    if vt_res and (vt_res.detection_count or 0) > 0:
+                    detections = (vt_res.detection_count or 0) if vt_res else 0
+                    if vt_res and detections > 0:
+                        # Stable across runs (built-in hash() is randomised per process), so
+                        # suppressions and trend history keep matching the same URL.
+                        url_id = int(hashlib.sha256(url.encode("utf-8")).hexdigest()[:8], 16) % 10000
                         tier1_findings.append(
                             Finding(
                                 module="virustotal",
-                                finding_id=f"VT-URL-{abs(hash(url)) % 10000}",
+                                finding_id=f"VT-URL-{url_id:04d}",
                                 title=f"Malicious URL detected: {url[:30]}...",
                                 description=f"URL flagged by {vt_res.detection_count}/{vt_res.total_engines} VirusTotal engines.",
-                                severity=Severity.CRITICAL if vt_res.detection_count > 3 else Severity.HIGH,
+                                severity=Severity.CRITICAL if detections > 3 else Severity.HIGH,
                                 finding_type=FindingType.C2_INDICATOR,
                                 confidence=0.9,
                                 mitre_ids=["T1071"],
@@ -344,6 +349,7 @@ def execute_remote_repository_tier1_phase(
     pipeline,
     modules_ran: list[str],
     console: Console,
+    ai_deep: bool = False,
 ) -> tuple[list[Finding], list[str], list[str]]:
     """Execute repository URL clone + directory scan phase."""
     modules_updated = list(modules_ran)
@@ -376,6 +382,13 @@ def execute_remote_repository_tier1_phase(
                 render_findings(repo_findings)
             else:
                 console.print("  [dim]No static findings from remote repository scan.[/dim]")
+
+            if ai_deep:
+                from suscheck.services.analysis_service import execute_ai_code_review_phase
+
+                repo_findings = repo_findings + execute_ai_code_review_phase(
+                    root=tmpdir, findings=repo_findings, modules_ran=modules_updated, console=console,
+                )
 
             return repo_findings, modules_updated, modules_failed
     except subprocess.TimeoutExpired as e:

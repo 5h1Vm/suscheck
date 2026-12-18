@@ -2,12 +2,27 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import tarfile
+import tempfile
+import zipfile
+from pathlib import Path
+
 from rich.console import Console
 from rich.panel import Panel
 
 from suscheck.core.errors import AnalysisPhaseError, get_error_code
 from suscheck.core.finding import Finding, FindingType, Severity
 from suscheck.modules.reporting.terminal import render_findings
+
+# Package artifact scanning limits
+ARTIFACT_HTTP_TIMEOUT_SEC = 60
+MAX_ARTIFACT_DOWNLOAD_BYTES = 50 * 1024 * 1024
+MAX_ARTIFACT_FILE_BYTES = 5 * 1024 * 1024
+_ARTIFACT_ECOSYSTEMS = ("pypi", "pip")
+_CONFIG_SUFFIXES = (".yml", ".yaml", ".tf", ".json")
+_CODE_SUFFIXES = (".py", ".js", ".ts", ".jsx", ".tsx", ".sh", ".ps1", ".rb", ".go", ".php")
 
 
 def execute_package_trust_phase(
@@ -16,6 +31,7 @@ def execute_package_trust_phase(
     artifact_type: str,
     modules_ran: list[str],
     console: Console,
+    ai_deep: bool = False,
 ) -> tuple[float | None, list[Finding], list[str]]:
     """Run package trust checks and return score/findings/module updates."""
     modules_updated = list(modules_ran)
@@ -51,7 +67,237 @@ def execute_package_trust_phase(
     if "supply_chain" not in modules_updated:
         modules_updated.append("supply_chain")
 
-    return trust_res.trust_score, (trust_res.findings or []), modules_updated
+    artifact_findings = scan_package_artifact(
+        ai_deep=ai_deep,
+        full_target=full_target,
+        console=console,
+        modules_updated=modules_updated,
+    )
+
+    combined_findings = (trust_res.findings or []) + artifact_findings
+    return trust_res.trust_score, combined_findings, modules_updated
+
+
+def _safe_extract_tar(archive: tarfile.TarFile, dest: str) -> None:
+    """Extract regular files and directories only, never outside ``dest``.
+
+    Package archives are untrusted input: reject absolute paths, ``..``
+    traversal, links and device files.
+    """
+    dest_root = Path(dest).resolve()
+    for member in archive.getmembers():
+        if not (member.isfile() or member.isdir()):
+            continue
+        target = (dest_root / member.name).resolve()
+        if dest_root != target and dest_root not in target.parents:
+            continue
+        archive.extract(member, dest_root)
+
+
+def _extract_artifact(src: str, fname: str, ext_dir: str, console: Console) -> None:
+    try:
+        if fname.endswith((".whl", ".zip")):
+            # zipfile.extractall strips absolute paths and ".." components.
+            with zipfile.ZipFile(src, "r") as zf:
+                zf.extractall(ext_dir)
+        elif fname.endswith((".tar.gz", ".tgz", ".tar")):
+            with tarfile.open(src, "r:*") as tf:
+                _safe_extract_tar(tf, ext_dir)
+        else:
+            shutil.copy(src, ext_dir)
+    except (OSError, zipfile.BadZipFile, tarfile.TarError) as e:
+        console.print(f"  [yellow]Warning: failed to extract {fname}: {e}[/yellow]")
+
+
+class ArtifactDownloadError(Exception):
+    """Package artifact could not be fetched or failed verification."""
+
+
+def _split_package_spec(spec: str) -> tuple[str, str | None]:
+    """Split ``name``, ``name@1.2`` or ``name==1.2`` into (name, version)."""
+    for sep in ("==", "@"):
+        if sep in spec:
+            name, _, version = spec.partition(sep)
+            return name.strip(), (version.strip() or None)
+    return spec.strip(), None
+
+
+def download_pypi_artifacts(name: str, version: str | None, dest: str) -> list[str]:
+    """Fetch release files straight from PyPI's JSON API and verify their SHA-256.
+
+    Deliberately avoids ``pip download``: for sdists pip runs the package's build
+    backend (``setup.py``), i.e. executes the code we are about to audit.
+    Downloads at most one sdist and one wheel, each up to ``MAX_ARTIFACT_DOWNLOAD_BYTES``.
+    """
+    import hashlib
+
+    import requests
+
+    meta_url = f"https://pypi.org/pypi/{name}/{version}/json" if version else f"https://pypi.org/pypi/{name}/json"
+    try:
+        resp = requests.get(meta_url, timeout=ARTIFACT_HTTP_TIMEOUT_SEC)
+    except requests.RequestException as e:
+        raise ArtifactDownloadError(f"PyPI metadata request failed: {e}") from e
+    if resp.status_code != 200:
+        raise ArtifactDownloadError(f"PyPI returned HTTP {resp.status_code} for {name}")
+
+    release_files = resp.json().get("urls") or []
+    picked: list[dict] = []
+    for package_type in ("sdist", "bdist_wheel"):
+        candidate = next((f for f in release_files if f.get("packagetype") == package_type), None)
+        if candidate and int(candidate.get("size") or 0) <= MAX_ARTIFACT_DOWNLOAD_BYTES:
+            picked.append(candidate)
+    if not picked:
+        raise ArtifactDownloadError("no sdist or wheel within size limit for this release")
+
+    saved: list[str] = []
+    for file_info in picked:
+        filename = os.path.basename(file_info["filename"])
+        expected = (file_info.get("digests") or {}).get("sha256")
+        try:
+            file_resp = requests.get(file_info["url"], timeout=ARTIFACT_HTTP_TIMEOUT_SEC)
+        except requests.RequestException as e:
+            raise ArtifactDownloadError(f"download failed for {filename}: {e}") from e
+        if file_resp.status_code != 200:
+            raise ArtifactDownloadError(f"HTTP {file_resp.status_code} downloading {filename}")
+        data = file_resp.content
+        if expected and hashlib.sha256(data).hexdigest() != expected:
+            raise ArtifactDownloadError(f"SHA-256 mismatch for {filename}")
+        path = os.path.join(dest, filename)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        saved.append(path)
+    return saved
+
+
+def _mark(modules_updated: list[str], module: str) -> None:
+    if module not in modules_updated:
+        modules_updated.append(module)
+
+
+def scan_package_artifact(
+    *,
+    full_target: str,
+    console: Console,
+    modules_updated: list[str],
+    ai_deep: bool = False,
+) -> list[Finding]:
+    """Download a PyPI package (wheel/sdist) and run Tier-1 static scanners on its contents.
+
+    Mutates ``modules_updated`` with the modules that produced findings.
+    """
+    ecosystem, _, package_name = full_target.partition(":")
+    if ecosystem.lower() not in _ARTIFACT_ECOSYSTEMS or not package_name:
+        console.print(
+            f"  [dim]Package artifact scan not supported for ecosystem '{ecosystem}'; skipping.[/dim]"
+        )
+        return []
+
+    name, version = _split_package_spec(package_name)
+    findings: list[Finding] = []
+
+    try:
+        with tempfile.TemporaryDirectory() as dl_dir:
+            console.print(
+                f"  [dim]Downloading package artifact for {name}{'==' + version if version else ''} "
+                "(no build, no install)...[/dim]"
+            )
+            try:
+                download_pypi_artifacts(name, version, dl_dir)
+            except ArtifactDownloadError as e:
+                console.print(f"  [yellow]Could not download package artifact: {e}[/yellow]")
+                return []
+
+            downloaded = os.listdir(dl_dir)
+            if not downloaded:
+                console.print("  [yellow]No package artifacts found (wheel/sdist). Skipping package static scans.[/yellow]")
+                return []
+
+            with tempfile.TemporaryDirectory() as ext_dir:
+                for fname in downloaded:
+                    _extract_artifact(os.path.join(dl_dir, fname), fname, ext_dir, console)
+
+                from suscheck.modules.code.scanner import CodeScanner
+                from suscheck.modules.config.scanner import ConfigScanner
+                from suscheck.modules.repo.scanner import RepoScanner
+
+                code_scanner = CodeScanner()
+                config_scanner = ConfigScanner()
+                repo_scanner = RepoScanner()
+                _mark(modules_updated, "package_artifact")
+                # These scanners run over every extracted file: a module that finds nothing has
+                # still covered the package (marking only on findings made clean packages "partial").
+                for module_name in ("code", "config"):
+                    _mark(modules_updated, module_name)
+
+                for root, _dirs, files in os.walk(ext_dir):
+                    for f in files:
+                        path = os.path.join(root, f)
+                        lower = f.lower()
+                        try:
+                            if os.path.getsize(path) > MAX_ARTIFACT_FILE_BYTES:
+                                continue
+                        except OSError:
+                            continue
+
+                        try:
+                            if lower.endswith(_CONFIG_SUFFIXES):
+                                c_res = config_scanner.scan(path)
+                                if c_res.findings:
+                                    findings.extend(c_res.findings)
+                                    _mark(modules_updated, "config")
+                            elif lower.endswith(_CODE_SUFFIXES):
+                                c_res = code_scanner.scan_file(path)
+                                if c_res.findings:
+                                    findings.extend(c_res.findings)
+                                    _mark(modules_updated, "code")
+                        except (OSError, RuntimeError, ValueError, TypeError) as e:
+                            console.print(f"  [dim]Artifact file scan skipped for {f}: {e}[/dim]")
+
+                try:
+                    secret_findings = repo_scanner.scan_file_secrets(ext_dir)
+                    _mark(modules_updated, "repo")
+                    if secret_findings:
+                        findings.extend(secret_findings)
+                except (OSError, RuntimeError, ValueError, TypeError) as e:
+                    console.print(f"  [dim]Artifact secret scan skipped: {e}[/dim]")
+
+                if ai_deep:
+                    findings.extend(execute_ai_code_review_phase(
+                        root=ext_dir, findings=findings, modules_ran=modules_updated, console=console,
+                    ))
+    except OSError as e:
+        console.print(f"  [yellow]Package artifact handling error: {e}[/yellow]")
+
+    return findings
+
+
+def execute_ai_code_review_phase(
+    *,
+    root: str,
+    findings: list[Finding],
+    modules_ran: list[str],
+    console: Console,
+) -> list[Finding]:
+    """AI reads every source file under ``root`` (must run while ``root`` still exists)."""
+    from suscheck.ai.codebase_review import review_codebase
+
+    console.print("\n[bold]Tier 2: AI Code Review[/bold] [dim](every source file)[/dim]")
+    flagged = {f.file_path for f in findings if f.file_path}
+    try:
+        review_findings, stats = review_codebase(root, console=console, flagged_paths=flagged)
+    except (OSError, RuntimeError, ValueError) as e:
+        console.print(f"  [yellow]AI code review skipped: {e}[/yellow]")
+        return []
+    if stats.reviewed:
+        _mark(modules_ran, "ai_review")
+    elif not stats.total_files:
+        console.print("  [dim]AI code review: no source files found.[/dim]")
+    else:
+        console.print("  [yellow]AI code review unavailable (no configured AI provider or all requests failed).[/yellow]")
+    if review_findings:
+        render_findings([f for f in review_findings if f.severity != Severity.INFO])
+    return review_findings
 
 
 def execute_ai_triage_phase(
@@ -62,8 +308,9 @@ def execute_ai_triage_phase(
     artifact_type: str,
     modules_ran: list[str],
     console: Console,
+    ai_weight: float = 1.0,
 ) -> tuple[float, list[str]]:
-    """Run AI triage phase and return PRI adjustment plus module updates."""
+    """Run AI triage phase and return PRI adjustment (scaled by ``ai_weight``) plus module updates."""
     modules_updated = list(modules_ran)
     if no_ai or not findings:
         return 0.0, modules_updated
@@ -71,12 +318,13 @@ def execute_ai_triage_phase(
     from suscheck.ai.triage_engine import run_ai_triage
 
     try:
-        tres = run_ai_triage(
-            findings,
-            target=target,
-            artifact_type=artifact_type,
-            console=console,
-        )
+        with console.status("[bold]Running AI triage on findings...[/bold]", spinner="dots"):
+            tres = run_ai_triage(
+                findings,
+                target=target,
+                artifact_type=artifact_type,
+                console=console,
+            )
     except (OSError, RuntimeError, ValueError, TypeError) as e:
         err = AnalysisPhaseError(
             f"AI triage execution failed for {target}: {e}",
@@ -85,23 +333,32 @@ def execute_ai_triage_phase(
         console.print(f"[yellow]AI triage skipped [{err.code}]:[/yellow] {err}")
         return 0.0, modules_updated
 
-    if tres.ran and "ai_triage" not in modules_updated:
-        modules_updated.append("ai_triage")
-        note_lines = [
-            f"[bold]{finding.finding_id}[/bold]: {finding.ai_explanation}"
-            for finding in findings
-            if finding.ai_explanation
-        ]
-        if note_lines:
-            console.print(
-                Panel(
-                    "\n\n".join(note_lines[:24]),
-                    title="AI Triage",
-                    border_style="magenta",
-                )
-            )
+    if not tres.ran:
+        return 0.0, modules_updated
 
-    return float(tres.pri_adjustment), modules_updated
+    if "ai_triage" not in modules_updated:
+        modules_updated.append("ai_triage")
+
+    note_lines = [
+        f"[bold]{finding.finding_id}[/bold]: {finding.ai_explanation}"
+        for finding in findings
+        if finding.ai_explanation
+    ]
+    if note_lines:
+        console.print(
+            Panel(
+                "\n\n".join(note_lines[:24]),
+                title="[bold cyan]AI Triage Assessment[/bold cyan]",
+                border_style="cyan",
+            )
+        )
+
+    adjustment = float(tres.pri_adjustment) * ai_weight
+    if ai_weight != 1.0:
+        console.print(
+            f"  [dim]AI Triage: adjustment={tres.pri_adjustment} (weighted={adjustment:.1f} at {ai_weight}x)[/dim]"
+        )
+    return adjustment, modules_updated
 
 
 def execute_explain_indicator_phase(*, file: str, detection, console: Console) -> list[Finding]:
@@ -170,3 +427,15 @@ def execute_explain_indicator_phase(*, file: str, detection, console: Console) -
         console.print("[dim]No static indicators (Tier 0/1) found in baseline scan.[/dim]")
 
     return findings
+
+
+def describe_indicator_coverage(*, target: str, artifact_type: str, console: Console) -> None:
+    """Print which indicator families are checked for this target/artifact."""
+    console.print(f"\n[bold cyan]Indicators for {artifact_type}: {target}[/bold cyan]")
+    console.print("[dim]─ supply_chain: reputation, provenance, vulnerability data[/dim]")
+    console.print("[dim]─ code: SAST via gitleaks, semgrep, bandit[/dim]")
+    console.print("[dim]─ config: config file validation (YAML, Terraform, JSON)[/dim]")
+    console.print("[dim]─ repo: repository structure & secrets[/dim]")
+    if "package" in artifact_type.lower():
+        console.print("[dim]─ package_artifact: local package contents (wheel/sdist)[/dim]")
+    console.print("[dim]─ ai_triage: AI-driven risk assessment & explanation[/dim]")

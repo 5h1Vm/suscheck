@@ -7,15 +7,24 @@ network errors gracefully.
 Design:
   - No API key → returns None (graceful degradation)
   - Rate limited → waits once, retries once, then skips
+  - Daily quota exhausted (429 QuotaExceededError) → recorded on disk; VT is skipped by every
+    process until 00:00 UTC instead of each scan waiting and retrying
+  - Answers (including "not found") are cached on disk for SUSCHECK_VT_CACHE_HOURS (24 h), and
+    each process makes at most SUSCHECK_VT_MAX_LOOKUPS (50) network lookups: the free tier
+    allows only 500/day and a repository scan hashes every file
   - Network error → returns None + logs error
   - Never raises exceptions to the caller
 """
 
 import base64
+import json
 import logging
 import os
+import threading
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 import requests
@@ -31,6 +40,51 @@ RATE_LIMIT_WAIT = 15
 
 # Request timeout in seconds
 REQUEST_TIMEOUT = 30
+
+_NOT_FOUND = "__not_found__"
+
+
+def _cache_dir() -> Path:
+    base = os.environ.get("XDG_CACHE_HOME", "").strip() or str(Path.home() / ".cache")
+    return Path(base) / "suscheck"
+
+
+def _utc_today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+class _LookupCache:
+    """Small JSON cache of VT answers keyed by request URL (no API key inside)."""
+
+    def __init__(self, path: Path, ttl_hours: float) -> None:
+        self._path = path
+        self._ttl = ttl_hours * 3600
+        self._lock = threading.Lock()
+        try:
+            self._data: dict = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self._data = {}
+
+    def get(self, key: str):
+        entry = self._data.get(key)
+        if not entry or time.time() - entry.get("t", 0) > self._ttl:
+            return None
+        return entry.get("v")
+
+    def put(self, key: str, value) -> None:
+        if self._ttl <= 0:
+            return
+        with self._lock:
+            now = time.time()
+            self._data = {k: v for k, v in self._data.items() if now - v.get("t", 0) <= self._ttl}
+            self._data[key] = {"t": now, "v": value}
+            try:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self._path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(self._data), encoding="utf-8")
+                tmp.replace(self._path)
+            except OSError as e:
+                logger.debug("VT cache write failed: %s", e)
 
 
 @dataclass
@@ -82,11 +136,17 @@ class VirusTotalClient:
     # Runtime-wide guard for the current process: once VT is repeatedly 429,
     # disable further VT requests to avoid stalling the same scan execution.
     _runtime_rate_limited = False
+    _network_lookups = 0  # per process, counts real API calls only (cache hits are free)
+    skip_reason: Optional[str] = None  # why VT stopped answering in this process, if it did
 
     def __init__(self, api_key: Optional[str] = None):
         no_vt = os.environ.get("SUSCHECK_NO_VT", "").strip() == "1"
         self.api_key = None if no_vt else (api_key or os.environ.get("SUSCHECK_VT_KEY"))
         self._session = requests.Session()
+        cache_hours = float(os.environ.get("SUSCHECK_VT_CACHE_HOURS", "24") or 0)
+        self._cache = _LookupCache(_cache_dir() / "vt_lookups.json", cache_hours)
+        self._max_lookups = int(os.environ.get("SUSCHECK_VT_MAX_LOOKUPS", "50") or 0)
+        self._quota_marker = _cache_dir() / "vt_quota_exhausted"
         if self.api_key:
             self._session.headers.update({"x-apikey": self.api_key})
         else:
@@ -329,20 +389,69 @@ class VirusTotalClient:
 
     # ── Internal helpers ──────────────────────────────────────────
 
+    def _quota_exhausted_today(self) -> bool:
+        try:
+            return self._quota_marker.read_text(encoding="utf-8").strip() == _utc_today()
+        except OSError:
+            return False
+
+    def _mark_quota_exhausted(self) -> None:
+        cls = self.__class__
+        cls._runtime_rate_limited = True
+        cls.skip_reason = "VirusTotal daily quota exhausted (resets 00:00 UTC)"
+        logger.warning(cls.skip_reason)
+        try:
+            self._quota_marker.parent.mkdir(parents=True, exist_ok=True)
+            self._quota_marker.write_text(_utc_today(), encoding="utf-8")
+        except OSError:
+            pass
+
+    @staticmethod
+    def _is_quota_error(response) -> bool:
+        try:
+            return response.json().get("error", {}).get("code") == "QuotaExceededError"
+        except (ValueError, AttributeError):
+            return False
+
     def _make_request(self, url: str) -> Optional[dict]:
-        """Make an API request with retry on rate limit.
+        """Cached, budgeted API request with retry on per-minute rate limit.
 
         Returns:
             Parsed JSON data dict, or None on error/not-found.
         """
-        try:
-            if self.__class__._runtime_rate_limited:
-                logger.info("VirusTotal lookup skipped: runtime temporarily rate-limited")
-                return None
+        cached = self._cache.get(url)
+        if cached is not None:
+            return None if cached == _NOT_FOUND else cached
 
+        cls = self.__class__
+        if cls._runtime_rate_limited:
+            logger.info("VirusTotal lookup skipped: %s", cls.skip_reason or "rate-limited")
+            return None
+        if self._quota_exhausted_today():
+            cls._runtime_rate_limited = True
+            cls.skip_reason = "VirusTotal daily quota exhausted (resets 00:00 UTC)"
+            logger.info("VirusTotal lookup skipped: %s", cls.skip_reason)
+            return None
+        if self._max_lookups and cls._network_lookups >= self._max_lookups:
+            cls.skip_reason = f"VirusTotal lookup budget reached ({self._max_lookups} per scan, SUSCHECK_VT_MAX_LOOKUPS)"
+            logger.info("VirusTotal lookup skipped: %s", cls.skip_reason)
+            return None
+        cls._network_lookups += 1
+
+        data = self._request_network(url)
+        if data is not None:
+            self._cache.put(url, data)
+        return data
+
+    def _request_network(self, url: str) -> Optional[dict]:
+        try:
             response = self._session.get(url, timeout=REQUEST_TIMEOUT)
 
-            # Rate limited — wait and retry once
+            if response.status_code == 429 and self._is_quota_error(response):
+                self._mark_quota_exhausted()
+                return None
+
+            # Rate limited (per minute) — wait and retry once
             if response.status_code == 429:
                 logger.warning(
                     f"VirusTotal rate limit hit. Waiting {RATE_LIMIT_WAIT}s..."
@@ -357,8 +466,9 @@ class VirusTotalClient:
                     )
                     return None
 
-            # Not found — hash/url/ip/domain not in VT database
+            # Not found — hash/url/ip/domain not in VT database (cached: it is still an answer)
             if response.status_code == 404:
+                self._cache.put(url, _NOT_FOUND)
                 return None
 
             # Auth error

@@ -21,7 +21,7 @@ mitre_ids = ["T1059"]
 [[rules]]
 id = "FUNC-SYSTEM"
 name = "system() call"
-regex = '(?i)\bsystem\s*\('
+regex = '(?i)(?:\bos\.system|(?<![.\w])system)\s*\('
 severity = "high"
 confidence = 0.65
 finding_type = "suspicious_behavior"

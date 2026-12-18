@@ -8,6 +8,7 @@ CRITICAL FOR PRODUCTION:
 """
 
 import logging
+import os
 import shutil
 import sys
 from dataclasses import dataclass
@@ -62,6 +63,16 @@ class ToolStatus:
     suggestion: Optional[str] = None
 
 
+def _java_available() -> bool:
+    java_home = os.environ.get("JAVA_HOME", "").strip()
+    if java_home and Path(java_home, "bin", "java").is_file():
+        return True
+    if shutil.which("java") is not None:
+        return True
+    # Portable JRE installed by setup.sh next to the venv (.venv/tools/jre)
+    return (Path(sys.executable).parent.parent / "tools" / "jre" / "bin" / "java").is_file()
+
+
 class ToolRegistry:
     """Central registry for all external tools - single source of truth.
     
@@ -93,6 +104,18 @@ class ToolRegistry:
         if tool in self._cached_status:
             return self._cached_status[tool]
 
+        # Dependency-Check is a Java program: its launcher existing is not enough.
+        if tool is ToolType.DEPENDENCY_CHECK and not _java_available():
+            status = ToolStatus(
+                tool=tool,
+                available=False,
+                error="Java runtime not found (OWASP Dependency-Check needs Java 11+)",
+                suggestion="Install Java, e.g. `sudo apt install -y openjdk-17-jre-headless`, or set JAVA_HOME",
+            )
+            self._cached_status[tool] = status
+            logger.warning("Tool %s not available: %s", tool.value, status.error)
+            return status
+
         # Try explicit config path first
         if config_path:
             path = Path(config_path)
@@ -116,8 +139,16 @@ class ToolRegistry:
             return status
 
         # Fall back to sibling binary near current interpreter (e.g. .venv/bin)
-        interp_dir = Path(sys.executable).resolve().parent
-        sibling = interp_dir / tool.value
+        # Unresolved first: a venv's python is a symlink to the system interpreter, and
+        # resolving it would look in /usr/bin instead of .venv/bin.
+        sibling = next(
+            (
+                d / tool.value
+                for d in (Path(sys.executable).parent, Path(sys.executable).resolve().parent)
+                if (d / tool.value).is_file()
+            ),
+            Path(sys.executable).parent / tool.value,
+        )
         if sibling.exists() and sibling.is_file():
             self._tools[tool] = str(sibling)
             status = ToolStatus(tool=tool, available=True, path=str(sibling))
