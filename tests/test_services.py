@@ -225,3 +225,23 @@ def test_evaluate_scan_policy_warns_on_medium_pri() -> None:
 
     assert decision.action == "warn"
     assert any(step.startswith("pri: warn") for step in decision.trace)
+
+
+def test_plain_code_file_does_not_expect_mcp(tmp_path) -> None:
+    src = tmp_path / "app.py"
+    src.write_text("print('hi')\n")
+    skipped = derive_modules_skipped(
+        artifact_type="code", modules_ran=["tier0", "code", "ai_triage"],
+        file_path=str(src), mcp_dynamic_enabled=False,
+    )
+    assert "mcp" not in skipped
+
+
+def test_mcp_manifest_still_expects_mcp(tmp_path) -> None:
+    manifest = tmp_path / "mcp.json"
+    manifest.write_text("{}")
+    skipped = derive_modules_skipped(
+        artifact_type="mcp_server", modules_ran=["tier0", "ai_triage"],
+        file_path=str(manifest), mcp_dynamic_enabled=False,
+    )
+    assert "mcp" in skipped

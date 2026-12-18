@@ -4,7 +4,6 @@ import requests
 
 from suscheck.core.config_manager import ConfigManager
 from suscheck.core.diagnostics import DiagnosticSuite
-from suscheck.core.tool_registry import ToolType
 
 
 def test_virustotal_diagnostic_includes_error_code_on_request_failure(monkeypatch) -> None:
@@ -78,7 +77,6 @@ def test_optional_adapters_detected_when_available(monkeypatch) -> None:
     monkeypatch.setattr("suscheck.core.diagnostics.shutil.which", mock_which)
     
     # Mock subprocess.run for version checks
-    import subprocess
     class MockResult:
         stdout = "nuclei v2.9.0"
         stderr = ""

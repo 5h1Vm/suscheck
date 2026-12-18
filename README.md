@@ -66,6 +66,21 @@ suscheck install npm lodash
 suscheck clone https://github.com/unsafe/exploit-poc
 ```
 
+### Web Dashboard
+```bash
+suscheck dashboard                      # opens http://localhost:4173
+suscheck dashboard --report scan.json   # open a saved JSON report
+suscheck dashboard --port 8080 --no-browser
+```
+The dashboard runs scans from the browser (path, PyPI/npm package, repository, or file upload) and keeps a
+list of recent scans. Each report shows the risk score and verdict, a per-engine checks table, a filterable
+findings table, the per-file LLM source review (line-level behaviours) and the score breakdown. Colours are
+consistent: green = no findings, yellow = low/caution, orange = medium/hold, red = high/abort, grey = not
+run or dismissed. Light and dark themes (follows the OS, or pick one), and it works on phone-sized screens.
+It only listens on localhost, only accepts same-origin JSON requests, and sends a strict
+Content-Security-Policy. Scans run in the folder you start it from; uploads, logs and reports are kept
+in `~/.cache/suscheck/dashboard/` and removed after 24 hours.
+
 ---
 
 ## 📊 Platform Risk Index (PRI)

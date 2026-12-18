@@ -1,6 +1,7 @@
 """suscheck CLI — the main entry point."""
 
 from pathlib import Path
+from typing import Optional
 
 import typer
 from dotenv import load_dotenv
@@ -107,6 +108,7 @@ def help_command() -> None:
             "  suscheck clone <repo_url> [--dest <dir>] [--force]\n"
             "  suscheck connect <mcp_server_or_manifest> [--force]\n\n"
             "[bold cyan]Insights & Setup[/bold cyan]\n"
+            "  suscheck dashboard [--port 4173] [--report <report.json>] [--no-browser]\n"
             "  suscheck diagnostics\n"
             "  suscheck explain <target>\n"
             "  suscheck init [--config-path <path>]\n"
@@ -115,7 +117,7 @@ def help_command() -> None:
             "  Profiles: default, deep, fast, mcp-hardening\n"
             "  Toggles: --ai/--no-ai, --vt/--no-vt, --dependency-check/--no-dependency-check,\n"
             "           --mcp-dynamic/--no-mcp-dynamic\n"
-            "  Profile reference: ../Checkpoints/docs/scan_profiles.md\n\n"
+            "  Profile reference: PROFILE_DEFAULTS in suscheck/commands/scan_commands.py\n\n"
             "[bold cyan]Tooling Map[/bold cyan]\n"
             "  Included in current orchestration: Semgrep, Bandit, Checkov, KICS, Gitleaks,\n"
             "  Dependency-Check, MCP static/dynamic phases, policy/suppression/trend/perf traces.\n"
@@ -339,6 +341,24 @@ def clone(
     if return_code != 0:
         console.print(f"[red]{build_clone_failure_message(return_code)}[/red]")
         raise typer.Exit(return_code)
+
+
+@app.command(
+    short_help="Open the local web dashboard (run scans, explore reports).",
+    rich_help_panel="Setup & Info",
+)
+def dashboard(
+    port: int = typer.Option(4173, "--port", "-p", help="Port on localhost"),
+    report: Optional[Path] = typer.Option(None, "--report", "-r", help="JSON report to show on load"),
+    no_browser: bool = typer.Option(False, "--no-browser", help="Do not open a browser window"),
+):
+    """Start the dashboard on http://localhost:<port>. Scans started there run in the current folder."""
+    from suscheck.dashboard.server import serve
+
+    if report is not None and not report.is_file():
+        console.print(f"[red]Report not found:[/red] {report}")
+        raise typer.Exit(1)
+    serve(host="127.0.0.1", port=port, report=report, open_browser=not no_browser)
 
 
 @app.command(

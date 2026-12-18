@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SusCheck</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="theme.js"></script>
+</head>
+<body>
+  <header class="nav">
+    <div class="nav-inner">
+      <a class="logo" href="#">SusCheck</a>
+      <nav class="nav-links">
+        <a href="#">New scan</a>
+        <a href="#recent">Recent scans</a>
+      </nav>
+      <div class="status" id="status-line">Connecting…</div>
+      <button class="theme-btn" id="theme-btn" type="button">Theme: system</button>
+    </div>
+  </header>
+
+  <!-- ═══ Home: scan form + recent scans ═══ -->
+  <main id="view-home" class="page">
+    <section class="search-card">
+      <h1>Scan a file, folder, package or repository</h1>
+      <p class="sub">Static analysis, secrets, dependency and supply-chain checks, run before you install or execute anything.</p>
+
+      <div class="tabs" role="tablist" id="mode-tabs">
+        <button role="tab" class="tab active" data-mode="path" type="button" aria-selected="true">File / folder</button>
+        <button role="tab" class="tab" data-mode="package" type="button" aria-selected="false">Package</button>
+        <button role="tab" class="tab" data-mode="repo" type="button" aria-selected="false">Repository / URL</button>
+        <button role="tab" class="tab" data-mode="upload" type="button" aria-selected="false">Upload</button>
+      </div>
+
+      <form id="scan-form" class="scan-row" autocomplete="off">
+        <select id="ecosystem" hidden aria-label="Package registry">
+          <option value="pypi">PyPI</option>
+          <option value="npm">npm</option>
+        </select>
+        <input id="target" type="text" spellcheck="false" aria-label="Scan target">
+        <button id="scan-btn" class="btn primary" type="submit">Scan</button>
+      </form>
+
+      <label id="dropzone" class="dropzone" hidden>
+        <input id="upload-input" type="file">
+        <span><strong>Choose a file</strong> or drag it here</span>
+        <span class="muted">Max 20 MB. Scanned on this machine; only sent to VirusTotal if you enable upload below.</span>
+      </label>
+
+      <p class="hint" id="mode-hint"></p>
+
+      <details class="options" id="options">
+        <summary>Scan options</summary>
+        <div class="options-grid">
+          <label class="field">Profile
+            <select id="profile">
+              <option value="default">Default</option>
+              <option value="deep">Deep</option>
+              <option value="fast">Fast</option>
+              <option value="mcp-hardening">MCP hardening</option>
+            </select>
+          </label>
+          <label class="field">Time limit
+            <select id="timeout">
+              <option value="300">5 minutes</option>
+              <option value="900" selected>15 minutes</option>
+              <option value="1800">30 minutes</option>
+            </select>
+          </label>
+        </div>
+        <div class="checks">
+          <label><input type="checkbox" id="flag-ai" checked> <span>LLM triage of findings</span></label>
+          <label><input type="checkbox" id="flag-ai_deep" checked> <span>LLM review of every source file</span></label>
+          <label><input type="checkbox" id="flag-vt" checked> <span>VirusTotal hash lookup</span></label>
+          <label><input type="checkbox" id="flag-dependency_check"> <span>OWASP Dependency-Check</span></label>
+          <label><input type="checkbox" id="flag-trivy"> <span>Trivy</span></label>
+          <label><input type="checkbox" id="flag-grype"> <span>Grype</span></label>
+          <label><input type="checkbox" id="flag-mcp_dynamic"> <span>MCP runtime check (Docker)</span></label>
+          <label><input type="checkbox" id="flag-mcp_only"> <span>MCP checks only</span></label>
+          <label><input type="checkbox" id="flag-nuclei"> <span>Nuclei (URLs)</span></label>
+          <label><input type="checkbox" id="flag-zap"> <span>OWASP ZAP (URLs)</span></label>
+          <label><input type="checkbox" id="flag-openvas"> <span>OpenVAS (hosts)</span></label>
+          <label><input type="checkbox" id="flag-verbose"> <span>Verbose log</span></label>
+          <label class="danger"><input type="checkbox" id="flag-upload_vt"> <span>Upload unknown files to VirusTotal (makes them public)</span></label>
+        </div>
+      </details>
+
+      <div id="progress" class="progress" hidden>
+        <div class="bar"><span></span></div>
+        <div id="progress-text"></div>
+      </div>
+      <div id="form-error" class="alert error" role="alert" hidden></div>
+    </section>
+
+    <section class="card" id="recent">
+      <div class="card-head">
+        <h2>Recent scans</h2>
+        <label class="link-btn">Open a saved report…<input id="report-input" type="file" accept=".json,application/json" hidden></label>
+      </div>
+      <div class="table-wrap">
+        <table class="table">
+          <thead><tr><th>Target</th><th class="hide-sm">Type</th><th>Verdict</th><th class="num">Score</th><th class="num hide-sm">Findings</th><th class="hide-sm">Scanned</th></tr></thead>
+          <tbody id="recent-body"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- ═══ Report ═══ -->
+  <main id="view-report" class="page" hidden>
+    <div><a href="#" class="back">← New scan</a></div>
+    <section class="summary card">
+      <div class="score-box" id="score-box">
+        <svg viewBox="0 0 120 120" aria-hidden="true">
+          <circle class="ring-bg" cx="60" cy="60" r="52"/>
+          <circle class="ring" id="ring" cx="60" cy="60" r="52" pathLength="100" transform="rotate(-90 60 60)"/>
+        </svg>
+        <div class="score-text"><span id="score">0</span><small>/ 100</small></div>
+        <div class="score-cap">Risk score</div>
+      </div>
+      <div class="summary-body">
+        <div class="verdict-line" id="verdict-line"></div>
+        <div class="target" id="target-name"></div>
+        <div class="tags" id="tags"></div>
+        <dl class="meta" id="meta"></dl>
+      </div>
+      <div class="summary-actions">
+        <button class="btn" id="rescan-btn" type="button">Rescan</button>
+        <button class="btn" id="download-btn" type="button">Download JSON</button>
+      </div>
+    </section>
+
+    <div class="report-tabs" role="tablist" id="report-tabs">
+      <button role="tab" class="rtab active" data-tab="detection" type="button">Checks</button>
+      <button role="tab" class="rtab" data-tab="findings" type="button">Findings <span class="badge" id="tab-findings-count"></span></button>
+      <button role="tab" class="rtab" data-tab="review" type="button">Source review <span class="badge" id="tab-review-count"></span></button>
+      <button role="tab" class="rtab" data-tab="score" type="button">Score details</button>
+      <button role="tab" class="rtab" data-tab="log" type="button">Log</button>
+    </div>
+
+    <section class="card tab-panel" data-panel="detection">
+      <div class="card-head">
+        <h2 id="checks-title">Checks</h2>
+        <div class="legend">
+          <span><i class="dot s-clean"></i>No findings</span>
+          <span><i class="dot s-low"></i>Low</span>
+          <span><i class="dot s-medium"></i>Medium</span>
+          <span><i class="dot s-high"></i>High / critical</span>
+          <span><i class="dot s-skip"></i>Not run</span>
+        </div>
+      </div>
+      <div id="checks"></div>
+      <div id="coverage-notes"></div>
+    </section>
+
+    <section class="card tab-panel" data-panel="findings" hidden>
+      <div class="filters">
+        <input id="search" type="search" placeholder="Filter by title, rule ID or file">
+        <select id="sev-filter" aria-label="Severity">
+          <option value="">All severities</option>
+          <option value="critical">Critical</option>
+          <option value="high">High</option>
+          <option value="medium">Medium</option>
+          <option value="low">Low</option>
+          <option value="info">Info</option>
+        </select>
+        <select id="module-filter" aria-label="Engine"><option value="">All engines</option></select>
+        <label class="inline"><input type="checkbox" id="hide-fp" checked> Hide likely false positives</label>
+        <span class="muted" id="findings-count"></span>
+      </div>
+      <div class="table-wrap">
+        <table class="table findings">
+          <thead><tr><th>Severity</th><th>Finding</th><th class="hide-sm">Engine</th><th>Location</th><th class="num hide-sm">Confidence</th></tr></thead>
+          <tbody id="findings-body"></tbody>
+        </table>
+      </div>
+      <div class="more" id="findings-more" hidden><button class="btn" id="more-btn" type="button">Show more</button></div>
+    </section>
+
+    <section class="card tab-panel" data-panel="review" hidden>
+      <div id="review"></div>
+    </section>
+
+    <section class="card tab-panel" data-panel="score" hidden>
+      <table class="table" id="score-table"><tbody></tbody></table>
+      <h3>Verdict scale</h3>
+      <div class="scale">
+        <span class="v-clear">0–15 Clear</span>
+        <span class="v-caution">16–40 Caution</span>
+        <span class="v-hold">41–70 Hold</span>
+        <span class="v-abort">71–100 Abort</span>
+      </div>
+    </section>
+
+    <section class="card tab-panel" data-panel="log" hidden>
+      <pre id="scan-log">No log: this report was not produced by a scan from this page.</pre>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib.util
 import json
 import threading
 import urllib.error
@@ -10,24 +9,14 @@ from functools import partial
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+from suscheck.dashboard import server as dashboard_server
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DASHBOARD_SCRIPT = REPO_ROOT / "dashboards" / "serve_dashboard.py"
-DASHBOARD_DIR = DASHBOARD_SCRIPT.parent
 REAL_REPORT = REPO_ROOT / "tests" / "fixtures" / "android_static_dir_depcheck.json"
 
-
-def _load_dashboard_module():
-    spec = importlib.util.spec_from_file_location("suscheck_dashboard_server", DASHBOARD_SCRIPT)
-    if spec is None or spec.loader is None:
-        raise RuntimeError("Unable to import dashboard server module")
-
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-DASHBOARD_MODULE = _load_dashboard_module()
+DASHBOARD_MODULE = dashboard_server
+DASHBOARD_DIR = dashboard_server.STATIC_DIR
 
 
 def _http_get(server: ThreadingHTTPServer, path: str) -> tuple[int, str]:
@@ -164,3 +153,104 @@ def test_scan_command_cannot_be_given_extra_options() -> None:
         handler._build_scan_command(
             handler.__new__(handler), target="x", profile="default --upload-vt", output_path=Path("o.json"), flags={}
         )
+
+
+def test_scan_command_passes_ai_deep_toggle() -> None:
+    handler = DASHBOARD_MODULE.DashboardRequestHandler
+    inst = handler.__new__(handler)
+    on = handler._build_scan_command(inst, target="t", profile="default", output_path=Path("o.json"), flags={})
+    off = handler._build_scan_command(inst, target="t", profile="default", output_path=Path("o.json"), flags={"ai_deep": False})
+    assert "--ai-deep" in on and "--no-ai-deep" in off
+
+
+def test_serve_refuses_non_loopback_host() -> None:
+    import pytest
+
+    with pytest.raises(SystemExit):
+        DASHBOARD_MODULE.serve(host="0.0.0.0", port=0, open_browser=False)
+
+
+def test_cleanup_runtime_removes_only_old_files(tmp_path, monkeypatch) -> None:
+    import os
+    import time
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    uploads = DASHBOARD_MODULE.runtime_dir() / "uploads"
+    uploads.mkdir(parents=True, exist_ok=True)
+    old, new = uploads / "old.bin", uploads / "new.bin"
+    old.write_text("x")
+    new.write_text("y")
+    past = time.time() - 3 * 24 * 3600
+    os.utime(old, (past, past))
+    assert DASHBOARD_MODULE.cleanup_runtime() == 1
+    assert not old.exists() and new.exists()
+
+
+def _get_with_host(server: ThreadingHTTPServer, path: str, host: str) -> int:
+    req = urllib.request.Request(f"http://127.0.0.1:{server.server_port}{path}", headers={"Host": host})
+    try:
+        with urllib.request.urlopen(req, timeout=3) as response:
+            return response.getcode()
+    except urllib.error.HTTPError as exc:
+        return exc.code
+
+
+def test_recent_reports_listing_and_fetch(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    saved = DASHBOARD_MODULE.runtime_dir() / "suscheck_dashboard_abc123.json"
+    saved.write_text(json.dumps({"target": "requests", "pri_score": 37, "verdict": "caution", "findings": []}))
+    (DASHBOARD_MODULE.runtime_dir() / "other.json").write_text("{}")  # not a dashboard report: not listed
+
+    with _running_server(None) as server:
+        list_status, list_body = _http_get(server, "/reports")
+        get_status, get_body = _http_get(server, "/reports/suscheck_dashboard_abc123.json")
+        traversal_status, _ = _http_get(server, "/reports/..%2F..%2Fetc%2Fpasswd")
+        missing_status, _ = _http_get(server, "/reports/suscheck_dashboard_nope.json")
+
+    reports = json.loads(list_body)["reports"]
+    assert list_status == 200 and [r["id"] for r in reports] == ["suscheck_dashboard_abc123.json"]
+    assert reports[0]["verdict"] == "caution"
+    assert get_status == 200 and json.loads(get_body)["target"] == "requests"
+    assert traversal_status == 400
+    assert missing_status == 404
+
+
+def test_get_requests_refuse_foreign_host_header() -> None:
+    """DNS rebinding: evil.example resolving to 127.0.0.1 must not read reports."""
+    with _running_server(REAL_REPORT) as server:
+        assert _get_with_host(server, "/report.json", "evil.example") == 403
+        assert _get_with_host(server, "/reports", f"evil.example:{server.server_port}") == 403
+        assert _get_with_host(server, "/report.json", f"localhost:{server.server_port}") == 200
+        assert _get_with_host(server, "/healthz", "[::1]") == 200
+
+
+def test_responses_carry_security_headers() -> None:
+    with _running_server(None) as server:
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/index.html", timeout=3) as resp:
+            headers = resp.headers
+    assert headers["Cache-Control"] == "no-store"
+    assert "script-src 'self'" in headers["Content-Security-Policy"]
+    assert "frame-ancestors 'none'" in headers["Content-Security-Policy"]
+
+
+def test_every_element_id_used_by_app_js_exists_in_index_html() -> None:
+    """A missing id makes init() throw, which leaves the form unbound (native submit, CSP-blocked)."""
+    import re
+
+    js = (DASHBOARD_DIR / "app.js").read_text(encoding="utf-8")
+    html = (DASHBOARD_DIR / "index.html").read_text(encoding="utf-8")
+    ids = set(re.findall(r"\$\('([\w-]+)'\)", js))
+    flag_block = re.search(r"FLAG_IDS = \[(.*?)\]", js, re.S)
+    assert flag_block
+    ids |= {f"flag-{name}" for name in re.findall(r"'(\w+)'", flag_block.group(1))}
+    present = set(re.findall(r'id="([\w-]+)"', html))
+    assert ids - present == set()
+
+
+def test_ui_never_uses_inner_html() -> None:
+    """Report data is attacker-controlled; the UI must build DOM with textContent only."""
+    js = (DASHBOARD_DIR / "app.js").read_text(encoding="utf-8")
+    import re
+
+    for sink in (r"\.innerHTML\b", r"\.outerHTML\s*=", r"\.insertAdjacentHTML\(", r"document\.write\("):
+        assert not re.search(sink, js), sink

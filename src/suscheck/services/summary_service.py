@@ -29,9 +29,14 @@ def derive_modules_skipped(
     if "ai_triage" not in modules_ran:
         modules_skipped.append("ai_triage")
 
-    if file_path and os.path.isfile(file_path) and "mcp" not in modules_ran:
+    # MCP checks are expected only for files the detector classified as MCP servers/manifests;
+    # expecting them for every file made each plain code scan report "partial coverage".
+    is_mcp_file = bool(file_path and os.path.isfile(file_path)) and (
+        artifact_lower == "mcp_server" or "mcp" in modules_ran
+    )
+    if is_mcp_file and "mcp" not in modules_ran:
         modules_skipped.append("mcp")
-    if file_path and os.path.isfile(file_path) and "mcp" in modules_ran and "mcp_dynamic" not in modules_ran:
+    if is_mcp_file and "mcp" in modules_ran and "mcp_dynamic" not in modules_ran:
         if not mcp_dynamic_enabled:
             modules_skipped.append("mcp_dynamic")
 

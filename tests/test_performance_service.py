@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
 
 from suscheck.core.finding import ScanSummary, Verdict
 from suscheck.services.performance_service import evaluate_performance_guardrails
