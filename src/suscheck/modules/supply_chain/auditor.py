@@ -16,6 +16,18 @@ from suscheck.modules.supply_chain.trust_engine import TrustEngine
 
 logger = logging.getLogger(__name__)
 
+# Process-wide (one CLI run = one scan): the code scanner builds a new auditor for every file,
+# so per-instance caching would look the same import up again in each of hundreds of files.
+SHADOW_LOOKUP_BUDGET = 40          # distinct third-party imports checked against the registry per scan
+_SHADOW_REPORTED: set[tuple[str, str]] = set()
+_SHADOW_BUDGET_WARNED: list[bool] = []
+
+
+def reset_shadow_dependency_state() -> None:
+    """Forget which imports were already looked up (for long-lived processes and tests)."""
+    _SHADOW_REPORTED.clear()
+    _SHADOW_BUDGET_WARNED.clear()
+
 # Python 3.10+ ships the authoritative stdlib module list.
 # Modules removed from the stdlib or renamed since Python 2. Libraries still import them inside
 # try/except fallbacks (e.g. requests: `import dummy_threading`), so they are not PyPI deps.
@@ -178,6 +190,17 @@ class SupplyChainAuditor:
         ]
 
         for pkg in packages:
+            key = (ecosystem, pkg)
+            if key in _SHADOW_REPORTED:
+                continue  # one lookup and one finding per dependency per scan, not per importing file
+            if len(_SHADOW_REPORTED) >= SHADOW_LOOKUP_BUDGET:
+                if not _SHADOW_BUDGET_WARNED:
+                    _SHADOW_BUDGET_WARNED.append(True)
+                    logger.warning(
+                        "Shadow-dependency lookups capped at %d distinct imports for this scan", SHADOW_LOOKUP_BUDGET
+                    )
+                break
+            _SHADOW_REPORTED.add(key)
             try:
                 # Check for typosquatting and trust on the extracted name
                 result = self.trust_engine.scan(f"{ecosystem}:{pkg}")

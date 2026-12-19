@@ -28,7 +28,6 @@ importlib_metadata==7.2.1
 iniconfig==2.3.0
 jsonschema==4.25.1
 jsonschema-specifications==2025.9.1
-Levenshtein==0.27.3
 librt==0.9.0
 markdown-it-py==4.0.0
 mcp==1.23.3

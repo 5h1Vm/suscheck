@@ -343,6 +343,11 @@ function renderSummary(r) {
     const det = Number(vt.detection_count ?? 0);
     tags.push(h('span', { class: `tag ${det ? 'bad' : 'ok'}` }, `VirusTotal ${det}/${vt.total_engines ?? '?'}`));
   }
+  const ws = Number(r.weakness_score ?? 0);
+  if (ws > 0) {
+    const lvl = String(r.weakness_level || 'low');
+    tags.push(h('span', { class: `tag ${WEAKNESS_TAG[lvl] || ''}`, title: 'Code Weakness score: SAST, CVE and misconfiguration findings. Reported separately from the risk score.' }, `code weakness ${Math.round(ws)} · ${lvl}`));
+  }
   fill($('tags'), tags);
 
   const meta = [
@@ -556,8 +561,7 @@ function renderReview(r) {
   fill($('review'), out);
 }
 
-function renderScore(r) {
-  const rows = (r.pri_breakdown || []).map(stripMarkup).filter(Boolean).map((line) => {
+function scoreRow(line) {
     const text = line.replace(/^[•⚠🔥\s]+/u, '');
     const m = text.match(/^(.*?)\s*(?:→|->)\s*(.+)$/);
     const numeric = m && /^[+\-−]?[\d.]+\s*(?:pts?)?$|^\d+\/100$/.test(m[2].trim());
@@ -570,11 +574,28 @@ function renderScore(r) {
     else if (/^(Score Breakdown|Informational|Normalization)/i.test(text)) cls = 'dim';
     const total = cls === 'total' ? text.match(/^Total Score:?\s*(.*)$/i) : null;
     return h('tr', { class: cls }, h('td', {}, total ? 'Total score (before floors)' : label), h('td', { class: 'pts' }, total ? total[1] : value));
-  });
+}
+
+function renderScore(r) {
+  const lines = (r.pri_breakdown || []).map(stripMarkup).filter(Boolean);
+  // The breakdown holds the risk score, then a separate "Code Weakness Score" section.
+  const split = lines.findIndex((l) => /^Code Weakness Score/i.test(l));
+  const riskLines = split >= 0 ? lines.slice(0, split) : lines;
+  const weakLines = split >= 0 ? lines.slice(split + 1) : [];
+  const rows = riskLines.map(scoreRow);
   const final = Math.round(Number(r.pri_score ?? 0));
-  rows.push(h('tr', { class: 'total' }, h('td', {}, 'Final score'), h('td', { class: 'pts' }, `${final}/100`)));
+  rows.push(h('tr', { class: 'total' }, h('td', {}, 'Final risk score'), h('td', { class: 'pts' }, `${final}/100`)));
+  if (split >= 0) {
+    const ws = Math.round(Number(r.weakness_score ?? 0));
+    rows.push(h('tr', { class: 'section' },
+      h('td', {}, 'Code weakness score — SAST/CVE/misconfiguration, reported separately'),
+      h('td', { class: 'pts' }, `${ws}/100 · ${r.weakness_level || ''}`)));
+    rows.push(...weakLines.map(scoreRow));
+  }
   fill($('score-table').tBodies[0], rows);
 }
+
+const WEAKNESS_TAG = { none: 'ok', low: 'ok', moderate: 'warn', high: 'bad', severe: 'bad' };
 
 function downloadReport() {
   const blob = new Blob([JSON.stringify(state.report, null, 2)], { type: 'application/json' });

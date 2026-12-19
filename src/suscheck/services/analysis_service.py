@@ -318,7 +318,7 @@ def scan_package_artifact(
                 from suscheck.modules.config.scanner import ConfigScanner
                 from suscheck.modules.repo.scanner import RepoScanner
 
-                code_scanner = CodeScanner()
+                code_scanner = CodeScanner(batch_bandit=True)
                 config_scanner = ConfigScanner()
                 repo_scanner = RepoScanner()
                 _mark(modules_updated, "package_artifact")
@@ -352,6 +352,8 @@ def scan_package_artifact(
                                     _mark(modules_updated, "code")
                         except (OSError, RuntimeError, ValueError, TypeError) as e:
                             console.print(f"  [dim]Artifact file scan skipped for {f}: {e}[/dim]")
+
+                findings.extend(code_scanner.flush_bandit())
 
                 try:
                     secret_findings = repo_scanner.scan_file_secrets(ext_dir)

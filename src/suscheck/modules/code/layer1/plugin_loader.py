@@ -5,6 +5,7 @@ in the `rules/` directory and executes them against the provided content.
 Replaces the hardcoded regex dictionaries from earlier increments.
 """
 
+import functools
 import logging
 import re
 import sys
@@ -21,6 +22,15 @@ from suscheck.core.finding import Finding, FindingType, Severity
 logger = logging.getLogger(__name__)
 
 def load_rules(language: str) -> list[dict[str, Any]]:
+    """Rules for ``language`` plus universal rules, parsed and compiled once per process.
+
+    Returns a shared list: callers must not modify it.
+    """
+    return _load_rules_cached((language or "unknown").lower())
+
+
+@functools.lru_cache(maxsize=None)
+def _load_rules_cached(language: str) -> list[dict[str, Any]]:
     """Load TOML rules for the given language, plus universal rules.
     
     Args:
@@ -95,9 +105,33 @@ def comment_only_lines(lines: list[str], file_path: str = "") -> set[int]:
     lower = file_path.lower()
     skip: set[int] = set()
     if lower.endswith(_HASH_EXT):
+        is_python = lower.endswith((".py", ".pyw"))
+        doc_quote = None  # open docstring delimiter
         for n, line in enumerate(lines, start=1):
-            if line.lstrip().startswith("#"):
+            text = line.strip()
+            if doc_quote:
+                if doc_quote in text:
+                    after = text.split(doc_quote, 1)[1].strip()
+                    doc_quote = None
+                    if after:
+                        continue  # code follows the closing quotes on this line: scan it
                 skip.add(n)
+                continue
+            if text.startswith("#"):
+                skip.add(n)
+            elif is_python:
+                # A bare string statement (docstring) is never executed. Assigned strings
+                # (payload = """...""") are not skipped: their contents may be exec'd later.
+                m = re.match(r'^[rRuU]?("""|\'\'\')', text)
+                if m:
+                    q = m.group(1)
+                    rest = text[m.end():]
+                    if q in rest:
+                        if not rest.split(q, 1)[1].strip():
+                            skip.add(n)  # one-line docstring
+                    else:
+                        doc_quote = q
+                        skip.add(n)
         return skip
     if not lower.endswith(_C_STYLE_EXT):
         return skip

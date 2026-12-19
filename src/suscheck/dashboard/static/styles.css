@@ -283,3 +283,6 @@ pre#scan-log { margin: 0; max-height: 520px; overflow: auto; white-space: pre-wr
 }
 
 .table th.num { text-align: right; }
+
+/* Second score section in the Score tab */
+#score-table tr.section td { padding-top: 18px; font-weight: 600; border-top: 2px solid var(--line); }

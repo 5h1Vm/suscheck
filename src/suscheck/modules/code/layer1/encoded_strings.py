@@ -78,17 +78,16 @@ def _is_printable_text(data: bytes) -> bool:
     """Check if decoded bytes look like readable text (not garbage)."""
     if not data:
         return False
+    # Strict UTF-8 only. A latin-1 fallback accepted *any* byte string (every byte maps to a
+    # character, and 0xA0-0xFF count as printable), so identifiers such as "OAuth2PasswordBearer"
+    # "decoded" to text and were reported as base64.
     try:
         text = data.decode("utf-8", errors="strict")
     except UnicodeDecodeError:
-        try:
-            text = data.decode("latin-1")
-        except Exception:
-            return False
+        return False
 
-    # At least 70% printable characters
     printable_count = sum(1 for c in text if c.isprintable() or c in '\n\r\t ')
-    return (printable_count / max(len(text), 1)) > 0.7
+    return (printable_count / max(len(text), 1)) > 0.85
 
 
 def _try_decode_base64(value: str) -> Optional[str]:
@@ -186,7 +185,7 @@ def _try_xor_single_byte(data: bytes) -> Optional[tuple[str, int]]:
 # Pattern to detect XOR usage in code (someone doing XOR obfuscation)
 XOR_PATTERN = re.compile(
     # Real XOR operations only (the bare word "xor" matched function names such as lodash.xorBy).
-    r'(?:\^\s*0x[0-9a-fA-F]{1,2}\b|\bord\(.{0,20}\)\s*\^|-bxor\b|\bXor\s+(?:&H)?[0-9A-Fa-f]+\b|\bcharCodeAt\(.{0,20}\)\s*\^)',
+    r'(?:\^\s*0x[0-9a-fA-F]{1,2}\b|\bord\(.{0,20}\)\s*\^|-bxor\b|(?<![A-Za-z])Xor\s+(?:&H[0-9A-Fa-f]+|\d+)\b|\bcharCodeAt\(.{0,20}\)\s*\^)',
     re.IGNORECASE,
 )
 

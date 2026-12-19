@@ -68,3 +68,113 @@ def test_type_declarations_count_as_non_production() -> None:
 
     assert is_non_production_path("/tmp/x/package/https.d.ts")
     assert not is_non_production_path("/tmp/x/package/index.ts")
+
+
+def test_python_docstrings_skipped_but_assigned_strings_scanned() -> None:
+    py = (
+        'def f():\n'
+        '    """Uses the system (sys.prefix) and eval() wording."""\n'
+        '    """\n'
+        '    exec(this is prose)\n'
+        '    """\n'
+        'payload = """\n'
+        'eval(decoded)\n'
+        '"""\n'
+        '""" doc """; eval(x)\n'
+    )
+    lines = py.split("\n")
+    skipped = comment_only_lines(lines, "m.py")
+    assert {2, 3, 4, 5} <= skipped
+    assert 7 not in skipped and 9 not in skipped
+
+
+def test_batched_bandit_matches_per_file_bandit(tmp_path) -> None:
+    import pytest as _pytest
+
+    from suscheck.modules.code.bandit_runner import BanditRunner
+
+    if not BanditRunner().is_installed:
+        _pytest.skip("bandit not installed")
+    files = []
+    for i in range(3):
+        f = tmp_path / f"m{i}.py"
+        f.write_text("import subprocess\nsubprocess.call('ls ' + x, shell=True)\n" if i != 1 else "x = 1\n")
+        files.append(str(f))
+
+    def key(fs):
+        return sorted((f.finding_id, f.file_path, f.line_number) for f in fs)
+
+    single = [fd for f in files for fd in CodeScanner().scan_file(f).findings if fd.module.startswith("bandit")]
+    batched_scanner = CodeScanner(batch_bandit=True)
+    for f in files:
+        batched_scanner.scan_file(f)
+    batched = batched_scanner.flush_bandit()
+    assert key(batched) == key(single) and batched
+    assert batched_scanner.flush_bandit() == []  # queue emptied
+
+
+def test_rules_are_compiled_once() -> None:
+    from suscheck.modules.code.layer1.plugin_loader import load_rules
+
+    assert load_rules("python") is load_rules("python")
+
+
+def test_identifiers_and_paths_are_not_base64() -> None:
+    from suscheck.modules.code.layer1.encoded_strings import _try_decode_base64
+
+    for v in ("OAuth2PasswordBearer", "DataclassWithComputedField", "/level1/level2/override5",
+              "CookieModelRequiredAliasAndValidationAlias"):
+        assert _try_decode_base64(v) is None, v
+    assert _try_decode_base64("aW1wb3J0IG9zOyBvcy5zeXN0ZW0oJ2lkJyk=") == "import os; os.system('id')"
+
+
+def test_docs_like_folder_variants_are_non_production() -> None:
+    from suscheck.core.risk_aggregator import is_non_production_path
+
+    for p in ("docs_src/security/tutorial004.py", "test_data/x.py", "examples-old/a.js", "tutorial_01/app.py"):
+        assert is_non_production_path(p), p
+    for p in ("docker/entry.py", "testimony/app.py", "src/documentation_api.py"):
+        assert not is_non_production_path(p), p
+
+
+def _scan_ids(code: str, name: str) -> set[str]:
+    return {f.finding_id.rsplit("-", 1)[0] for f in CodeScanner().scan_content(code, file_path=name, language="python").findings}
+
+
+def test_docstring_examples_do_not_produce_credentials() -> None:
+    code = (
+        'def connect():\n'
+        '    """Example::\n'
+        '\n'
+        '        engine = create("mysql+pymysql://user:pass@some_host/dbname")\n'
+        '        User(username="scolvin", password="password1")\n'
+        '    """\n'
+    )
+    assert not _scan_ids(code, "m.py") & {"CRED-DB-URI", "CRED-PASSWORD"}
+
+
+def test_real_looking_credentials_in_code_are_still_found() -> None:
+    code = 'DB = "postgres://admin:Xk93hfQ2zLp0@10.1.2.3/prod"\napi_key = "a8F3kL0pQ9zX7mN2bV5cR1tY"\n'
+    ids = _scan_ids(code, "settings.py")
+    assert "CRED-DB-URI" in ids and "CRED-API-KEY" in ids
+
+
+def test_token_labels_are_not_api_keys() -> None:
+    assert "CRED-API-KEY" not in _scan_ids('MSG = {"api_token": "userauth-gssapi-token-name"}\n', "common.py")
+
+
+def test_xor_in_prose_comment_is_not_obfuscation() -> None:
+    code = '# sqlite has no xor. Use "a XOR b" = "(a | b) - (a & b)".\nx = 1\n'
+    assert "ENC-XOR_OBFUSCATION" not in _scan_ids(code, "base.py")
+    assert XOR_PATTERN.search("Chr(Asc(c) Xor &H5A)") and not XOR_PATTERN.search('"a XOR b XOR c"')
+
+
+def test_short_popular_names_are_not_typosquats() -> None:
+    from suscheck.modules.supply_chain.trust_engine import TrustEngine, typosquat_distance_ok
+
+    def flagged(name):
+        return any(typosquat_distance_ok(name, p) for p in TrustEngine.POPULAR_PACKAGES)
+
+    assert not flagged("black") and not flagged("flask")
+    for squat in ("reqeusts", "flaks", "djanog", "nunpy", "requets", "boto4"):
+        assert flagged(squat), squat

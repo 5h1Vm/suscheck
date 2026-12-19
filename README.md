@@ -272,19 +272,30 @@ Files with static findings and install hooks (`setup.py`, `package.json`, shell 
 - Triage may not mark critical or malicious-intent findings (exfiltration, reverse shell, C2, persistence, typosquat …) as false positives, and may not lower the score while one stands; it can only flag them for human review.
 
 ### 5. Scoring notes
-- Repeated hits of one rule add `max + ½·2nd + ¼·3rd …` (bounded by 2×max): 591 `assert` statements no longer outweigh one real finding.
-- Findings in `tests/`, `docs/`, `examples/`, `.devcontainer/`, lock files and TypeScript `.d.ts` declarations count 30%,
-  are capped at **10 points in total**, and never trigger correlations. Folder names are judged *inside* the scanned
-  target, so a project kept under `~/examples/` is still scored as production code.
-- Rules whose strongest hit is LOW (plain URLs, hex strings, `assert`) are context, not evidence: together they add at most **8 points**.
-  HIGH/CRITICAL findings in shipped code are never capped.
-- Correlations (e.g. *Staged Attack* = network + execution) need the signals in the **same file**, on different lines,
-  and strong evidence: a public IP literal or MEDIUM+ network finding, not just a documentation URL.
-  *Credential Exfiltration* (env/secret harvesting) completes with any outbound URL.
-- Comment lines and JSDoc are not matched by the pattern rules; `.d.ts` files are not code-scanned.
-- Calibration set (static, no AI): malicious npm dropper 100 ABORT, malicious MCP config 100 ABORT, env stealer 44 HOLD,
-  obfuscated `setup.py` 35 CAUTION (41+ HOLD with AI review); lodash, express, chalk, esbuild, is-number, @types/node 0–14 CLEAR,
-  requests 17 and itsdangerous 29 CAUTION (test keys, SHA-1).
+Every report has **two scores**:
+
+- **Risk score (PRI) → verdict** (CLEAR / CAUTION / HOLD / ABORT). "Is this safe to install or run?"
+  Driven by evidence of malicious behaviour: install-time droppers, credential exfiltration, obfuscation,
+  network IOCs, leaked secrets, and **correlations** between them in one file (staged attack, evasion,
+  credential exfiltration, MCP attack, trojan package).
+- **Code Weakness score** (none / low / moderate / high / severe). CWE-class findings: weak hashes, `pickle`,
+  `eval`/`exec`/`shell=True` sinks, vulnerable dependencies (CVE), misconfigurations. Reported beside the
+  verdict in the CLI, JSON (`weakness_score`, `weakness_level`) and the dashboard.
+
+How the risk score treats evidence:
+- Each finding counts `severity × confidence`. Repeated hits of one rule add `max + ½·2nd + ¼·3rd …`.
+  Evidence is counted once: the same file in a PyPI sdist and wheel, or two engines on one line, scores once.
+- **Weak evidence shares one 20-point ceiling:** code weaknesses, LOW/heuristic signals (URLs, hex strings,
+  entropy) and test/docs/example material (`tests/`, `docs_src/`, `README.md`, `.d.ts`, lock files …).
+  The ×1.4 package multiplier amplifies malice evidence only. So weaknesses or noise alone stay at CAUTION
+  or below; reaching HOLD needs real malice evidence or a correlation.
+- Correlations need the signals in the **same file** and strong evidence: a public IP or MEDIUM+ network
+  finding (not a documentation URL), MEDIUM+ obfuscation. Weakness findings still join correlations.
+- Folder names are judged inside the scanned target (a project under `~/examples/` is production code).
+  Comment and docstring lines are not scanned by the text detectors.
+- **Validation** (`benchmarks/benign/RESULTS.md`): 41 widely used PyPI/npm packages and server repos give
+  **0 HOLD/ABORT** (36 CLEAR, 5 CAUTION). Inert malicious samples: npm dropper 100 ABORT, malicious MCP
+  config 88 ABORT, env stealer 44 HOLD, obfuscated `setup.py` 35 static / 41 HOLD with `--ai`.
 
 ### 6. Code quality
 SusCheck's own code is analysed by [SonarCloud](https://sonarcloud.io/project/overview?id=5h1Vm_suscheck) (Automatic Analysis on every push; settings in `.sonarcloud.properties`). The GitHub Actions workflow runs the full test suite plus the regression matrix.

@@ -127,6 +127,8 @@ class ScanSummary:
     vt_result: Optional[dict] = None
     trust_score: Optional[float] = None
     pri_breakdown: list[str] = field(default_factory=list)
+    weakness_score: int = 0  # Code Weakness score (CWE/SAST/CVE dimension), 0-100
+    weakness_level: str = "none"
     policy_action: Optional[str] = None
     policy_trace: list[str] = field(default_factory=list)
     suppression_trace: list[str] = field(default_factory=list)

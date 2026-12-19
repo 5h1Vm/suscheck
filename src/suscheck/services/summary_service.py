@@ -133,6 +133,8 @@ def build_scan_summary(
     trust_score: float | None = None,
     verdict: Verdict | None = None,
     pri_breakdown: list[str] | None = None,
+    weakness_score: int = 0,
+    weakness_level: str = "none",
 ) -> ScanSummary:
     """Build a ScanSummary from current scan state."""
     if verdict is None:
@@ -167,6 +169,8 @@ def build_scan_summary(
         vt_result=vt_result,
         trust_score=trust_score,
         pri_breakdown=pri_breakdown or [],
+        weakness_score=weakness_score,
+        weakness_level=weakness_level,
     )
 
 

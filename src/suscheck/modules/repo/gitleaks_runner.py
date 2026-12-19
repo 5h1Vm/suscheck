@@ -105,9 +105,12 @@ class GitleaksRunner:
                                 finding_id=f"LEAK-{rule_id.upper()}",
                                 title=description,
                                 description=finding_desc,
-                                severity=Severity.CRITICAL,  # Secrets are always critical
+                                # Provider-specific rules (AWS, GitHub, Stripe, private keys) are
+                                # precise. "generic-api-key" is keyword + entropy and fires on
+                                # hashes and identifiers in minified/library code.
+                                severity=Severity.HIGH if rule_id.startswith("generic") else Severity.CRITICAL,
                                 finding_type=FindingType.SECRET_EXPOSURE,
-                                confidence=1.0,
+                                confidence=0.5 if rule_id.startswith("generic") else 1.0,
                                 file_path=file_match,
                                 line_number=leak.get("StartLine", None),
                                 mitre_ids=["T1552.001", "T1552.005"],

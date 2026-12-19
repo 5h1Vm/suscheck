@@ -100,6 +100,41 @@ class BanditRunner:
 
         return result
 
+    def scan_files(self, file_paths: list[str], chunk_size: int = 200) -> BanditResult:
+        """Run Bandit over many files with one process per chunk instead of one per file.
+
+        Starting Bandit costs ~0.25 s; a 1,000-file package spent 4+ minutes on start-up alone.
+        Each result carries its own ``filename``, so findings map back to the right file.
+        """
+        result = BanditResult(is_installed=self.is_installed)
+        if not self.is_installed:
+            result.skipped_reason = "bandit_not_installed"
+            result.errors.append(f"Bandit is not installed. {self.missing_tool_message}")
+            return result
+        for start in range(0, len(file_paths), chunk_size):
+            chunk = file_paths[start:start + chunk_size]
+            try:
+                process = subprocess.run(
+                    [self.bandit_path, "-f", "json", "-q", *chunk],
+                    capture_output=True, text=True, timeout=30 + 2 * len(chunk),
+                )
+            except subprocess.TimeoutExpired:
+                result.errors.append(f"Bandit timed out on {len(chunk)} files.")
+                continue
+            except Exception as e:  # noqa: BLE001 - tool failure must not abort the scan
+                result.errors.append(f"Bandit execution failed: {e}")
+                continue
+            try:
+                output = json.loads(process.stdout or "{}")
+            except json.JSONDecodeError:
+                result.errors.append("Failed to parse Bandit JSON output.")
+                continue
+            for item in output.get("results", []):
+                finding = self._parse_finding(item)
+                if finding:
+                    result.findings.append(finding)
+        return result
+
     def _parse_finding(self, item: dict) -> Optional[Finding]:
         """Convert a Bandit result item to a standard Finding."""
         try:

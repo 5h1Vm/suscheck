@@ -6,12 +6,44 @@ to calculate a final 0-10 Trust Score.
 
 import time
 from datetime import datetime, timezone
-import Levenshtein
 
 from suscheck.core.finding import Finding, FindingType, Severity
 from suscheck.modules.base import ModuleResult, ScannerModule
 from suscheck.modules.supply_chain.pypi_client import PyPIClient
 from suscheck.modules.supply_chain.depsdev_client import DepsDevClient
+
+
+def osa_distance(a: str, b: str) -> int:
+    """Edit distance where swapping two adjacent letters costs 1 (optimal string alignment).
+
+    Plain Levenshtein counts "flaks" -> "flask" as 2, yet swapped letters are one of the most
+    common typosquatting tricks.
+    """
+    a, b = a.lower(), b.lower()
+    d = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
+    for i in range(len(a) + 1):
+        d[i][0] = i
+    for j in range(len(b) + 1):
+        d[0][j] = j
+    for i in range(1, len(a) + 1):
+        for j in range(1, len(b) + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            d[i][j] = min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                d[i][j] = min(d[i][j], d[i - 2][j - 2] + 1)
+    return d[len(a)][len(b)]
+
+
+def typosquat_distance_ok(name: str, popular: str) -> bool:
+    """True if ``name`` is a plausible typosquat of ``popular``.
+
+    Short names are near everything at distance 2 ("black" vs "flask"), so names of six
+    characters or fewer must be within one edit (a swap counts as one).
+    """
+    if name.lower() == popular.lower():
+        return False
+    limit = 1 if min(len(name), len(popular)) <= 6 else 2
+    return osa_distance(name, popular) <= limit
 
 
 class TrustEngine(ScannerModule):
@@ -101,8 +133,7 @@ class TrustEngine(ScannerModule):
         # Catch dangerous names even if they don't exist yet on PyPI
         if pkg_name not in self.POPULAR_PACKAGES:
             for pop_pkg in self.POPULAR_PACKAGES:
-                dist = Levenshtein.distance(pkg_name.lower(), pop_pkg.lower())
-                if 1 <= dist <= 2:
+                if typosquat_distance_ok(pkg_name, pop_pkg):
                     score_components["typosquat"] = 0.0
                     findings.append(
                         Finding(
@@ -199,7 +230,9 @@ class TrustEngine(ScannerModule):
                         finding_id="TRUST-ABANDONED",
                         title="Project Abandoned",
                         description=f"Inactive for {project_delta.days} days.",
-                        severity=Severity.MEDIUM,
+                        # Stable, finished libraries release rarely; staleness is a maintenance
+                        # risk (unpatched CVEs), not evidence of malice.
+                        severity=Severity.LOW,
                         finding_type=FindingType.ABANDONED_PACKAGE,
                         confidence=1.0,
                     )

@@ -477,6 +477,8 @@ def register_scan_command(app: typer.Typer, *, console: Console, version: str):
                 scan_duration=scan_duration,
                 verdict=pri_result.verdict,
                 pri_breakdown=pri_result.breakdown,
+                weakness_score=pri_result.weakness_score,
+                weakness_level=pri_result.weakness_level,
             )
             summary.suppression_trace = suppression_trace
             policy_decision = evaluate_scan_policy(summary)
@@ -868,6 +870,8 @@ def register_scan_command(app: typer.Typer, *, console: Console, version: str):
             trust_score=supply_chain_trust_score,
             verdict=pri_result.verdict,
             pri_breakdown=pri_result.breakdown,
+            weakness_score=pri_result.weakness_score,
+            weakness_level=pri_result.weakness_level,
         )
         summary.suppression_trace = suppression_trace
         policy_decision = evaluate_scan_policy(summary)

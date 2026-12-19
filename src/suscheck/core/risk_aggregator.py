@@ -21,12 +21,27 @@ NON_PRODUCTION_WEIGHT = 0.3
 # Ceilings on what weak or non-shipped evidence can add, so many small signals cannot add up
 # to a verdict on their own. HIGH/CRITICAL findings in shipped code are never capped.
 NON_PRODUCTION_CAP = 10.0   # all test/docs/example/type-declaration findings together
-LOW_SIGNAL_CAP = 8.0        # all rules whose strongest hit is LOW/INFO (URLs, hex strings, asserts)
+# ONE shared ceiling for all weak evidence: LOW/heuristic signals (URLs, hex strings, entropy),
+# test/docs material and code weaknesses. Malice evidence (MEDIUM+ in shipped code) and
+# correlations are never capped. With the x1.4 package multiplier this keeps a package with
+# no malice evidence at CAUTION or below.
+CONTEXT_CAP = 20.0
+# Heuristic detectors that are context even when rated MEDIUM.
+_CONTEXT_RULES = frozenset({"ENTROPY"})
 _NON_PRODUCTION_DIRS = frozenset({
     "test", "tests", "testing", "__tests__", "spec", "specs", "fixtures", "testdata",
     "example", "examples", "docs", "doc", "samples",
     ".devcontainer", "benchmarks", "bench",
 })
+
+
+# Variants such as docs_src, test_data, examples-old, tutorial_01 (not "docker", "testimony").
+_NON_PRODUCTION_PREFIX = re.compile(
+    r"^(?:(?:docs?|tests?|examples?|samples?|demos?|tutorials?|benchmarks?)[_\-.]|dummy|mock|fake|stub)"
+)
+
+
+_DOC_FILE = re.compile(r"(?:^|[\\/])(?:readme|changelog|changes|history|contributing)[^\\/]*$|\.(?:md|rst|adoc)$")
 
 
 # Generated dependency manifests: full of hashes and registry URLs by design.
@@ -50,8 +65,12 @@ def is_non_production_path(file_path: str | None) -> bool:
         return False
     if is_type_declaration(file_path):
         return True
+    if _DOC_FILE.search(file_path.lower()):
+        return True  # README / CHANGELOG / *.md / *.rst: examples, not shipped code
     parts = re.split(r"[\\/]+", file_path.lower())
-    return parts[-1] in _LOCK_FILES or any(part in _NON_PRODUCTION_DIRS for part in parts[:-1])
+    return parts[-1] in _LOCK_FILES or any(
+        part in _NON_PRODUCTION_DIRS or _NON_PRODUCTION_PREFIX.match(part) for part in parts[:-1]
+    )
 
 
 _NETWORK_TYPES = frozenset({FindingType.NETWORK_INDICATOR, FindingType.C2_INDICATOR, FindingType.C2_COMMUNICATION})
@@ -112,7 +131,10 @@ def matched_correlations(findings: list[Finding], has_low_trust: bool) -> set[st
     types = {f.finding_type for f in findings}
     has_any_network = bool(types & _NETWORK_TYPES)
     has_network = any(_is_strong_network(f) for f in findings)
-    has_obfuscation = bool(types & _OBFUSCATION_TYPES)
+    # Same principle as network: a LOW "looks like base64" string is not evasion evidence.
+    has_obfuscation = any(
+        f.finding_type in _OBFUSCATION_TYPES and _SEVERITY_RANK.get(f.severity, 0) >= 2 for f in findings
+    )
     has_execution = any(_is_execution(f) for f in findings)
     has_typosquat = FindingType.TYPOSQUATTING in types
     has_secret = FindingType.SECRET_EXPOSURE in types
@@ -163,6 +185,98 @@ class PRIScore:
     score: int
     verdict: Verdict
     breakdown: list[str] = field(default_factory=list)
+    # Second dimension: how much exploitable-weakness evidence (SAST/CVE/misconfig) the code has.
+    weakness_score: int = 0
+    weakness_level: str = "none"
+
+
+# ── Two dimensions ───────────────────────────────────────────────────────────────────────────
+# PRI answers "is this safe to install / run?" and is driven by evidence of malicious behaviour.
+# Code weaknesses (CWE-class findings: weak hashes, pickle, eval sinks, vulnerable dependencies,
+# misconfigurations) are real but expected in large legitimate code bases. They get their own
+# Code Weakness score and add at most WEAKNESS_PRI_CAP points to PRI, so weaknesses alone can
+# reach CAUTION but never HOLD/ABORT. They still join correlations (shell=True + a public IP
+# in one file is still a staged attack).
+WEAKNESS_PRI_CAP = CONTEXT_CAP
+# Dangerous sinks used legitimately all the time (Django's template engine evaluates code).
+# Alone they are weaknesses (CWE-78/94/95/502); malicious use shows up as correlations
+# (obfuscation + exec, network + exec), which stay uncapped.
+_SINK_RULES = frozenset({
+    "FUNC-EVAL", "FUNC-EXEC", "FUNC-SYSTEM", "FUNC-PY-SUBPROCESS", "FUNC-PY-OS-SYSTEM",
+    "FUNC-PY-COMPILE", "FUNC-PY-PICKLE", "FUNC-PY-IMPORT", "FUNC-JS-FUNCTION",
+    "FUNC-JS-SETTIMEOUT-STR", "FUNC-JS-CHILD-PROCESS",
+})
+_WEAKNESS_MODULES = frozenset({"bandit", "semgrep", "grype", "trivy", "dependency_check", "kics", "checkov"})
+_WEAKNESS_TYPES = frozenset({
+    FindingType.VULNERABILITY, FindingType.CVE, FindingType.CONFIG_RISK, FindingType.TRANSITIVE_DEPENDENCY,
+})
+
+
+def is_weakness(f: Finding) -> bool:
+    """True for CWE-class weakness findings (scored in the Code Weakness dimension)."""
+    module = (f.module or "").split(".")[0].lower()
+    return (
+        module in _WEAKNESS_MODULES
+        or f.finding_type in _WEAKNESS_TYPES
+        or rule_key(f.finding_id).startswith(("WEB-", "PYTHON-B"))
+        or rule_key(f.finding_id) in _SINK_RULES
+    )
+
+
+def weakness_level(score: int) -> str:
+    if score <= 0:
+        return "none"
+    if score <= 15:
+        return "low"
+    if score <= 40:
+        return "moderate"
+    if score <= 70:
+        return "high"
+    return "severe"
+
+
+def _path_tail(path: str | None, parts: int = 2) -> str:
+    return "/".join(re.split(r"[\\/]+", (path or "").lower())[-parts:])
+
+
+def collapse_duplicate_evidence(findings: list[Finding]) -> tuple[list[Finding], int, int]:
+    """Count each piece of evidence once.
+
+    1. The same file shipped twice (PyPI sdist ``pkg-1.0/src/pkg/x.py`` and wheel ``pkg/x.py``):
+       identical rule + line + snippet under the same path tail is one finding.
+    2. Several engines flagging one line (pattern rule FUNC-EXEC and Bandit B102 on the same
+       ``exec(...)``): only the most severe finding on a line is scored.
+    Findings without a line number (package-level, trust) are left alone.
+    Returns (findings to score, copies dropped, same-line overlaps dropped).
+    """
+    seen: set[tuple] = set()
+    unique: list[Finding] = []
+    copies = 0
+    for f in findings:
+        if f.line_number and f.file_path:
+            key = (rule_key(f.finding_id), f.line_number, _path_tail(f.file_path), (f.code_snippet or "").strip()[:200])
+            if key in seen:
+                copies += 1
+                continue
+            seen.add(key)
+        unique.append(f)
+
+    best: dict[tuple, Finding] = {}
+    for f in unique:
+        if f.line_number and f.file_path:
+            k = (f.file_path, f.line_number)
+            cur = best.get(k)
+            if cur is None or (RiskAggregator._SEVERITY_POINTS.get(f.severity, 0) * f.confidence
+                               > RiskAggregator._SEVERITY_POINTS.get(cur.severity, 0) * cur.confidence):
+                best[k] = f
+    keep_ids = {id(f) for f in best.values()}
+    out, overlaps = [], 0
+    for f in unique:
+        if f.line_number and f.file_path and id(f) not in keep_ids:
+            overlaps += 1
+            continue
+        out.append(f)
+    return out, copies, overlaps
 
 
 class RiskAggregator:
@@ -237,6 +351,12 @@ class RiskAggregator:
                 f"  [dim]• Normalization:[/dim] correlated [bold]{len(normalized.correlated_indicators)}[/bold] multi-module indicator cluster(s)"
             )
 
+        findings, copies, overlaps = collapse_duplicate_evidence(findings)
+        if copies or overlaps:
+            breakdown.append(
+                f"  [dim]• Evidence counted once:[/dim] {copies} duplicate file cop{'y' if copies == 1 else 'ies'}, "
+                f"{overlaps} same-line overlap{'' if overlaps == 1 else 's'} between engines"
+            )
         rel_paths = self._relative_paths(findings)
 
         def non_production(f: Finding) -> bool:
@@ -244,6 +364,8 @@ class RiskAggregator:
 
         contributions: dict[str, list[float]] = {}
         nonprod_contributions: dict[str, list[float]] = {}
+        weak_contributions: dict[str, list[float]] = {}
+        weak_nonprod: dict[str, list[float]] = {}
         rule_severity: dict[str, int] = {}
         contributing_findings = []
         for f in findings:
@@ -253,6 +375,13 @@ class RiskAggregator:
             base = self._SEVERITY_POINTS.get(f.severity, 0)
             points = base * f.confidence
             key = rule_key(f.finding_id)
+            if is_weakness(f):
+                if non_production(f):
+                    weak_nonprod.setdefault(key, []).append(points * NON_PRODUCTION_WEIGHT)
+                else:
+                    weak_contributions.setdefault(key, []).append(points)
+                contributing_findings.append(f)
+                continue
             if non_production(f):
                 nonprod_contributions.setdefault(key, []).append(points * NON_PRODUCTION_WEIGHT)
             else:
@@ -265,7 +394,7 @@ class RiskAggregator:
         low_rules = 0
         for key, points_list in sorted(contributions.items(), key=lambda kv: -max(kv[1])):
             rule_points = aggregate_rule_points(points_list)
-            if rule_severity.get(key, 0) <= 1:
+            if rule_severity.get(key, 0) <= 1 or key in _CONTEXT_RULES:
                 low_total += rule_points
                 low_rules += 1
                 continue
@@ -273,21 +402,32 @@ class RiskAggregator:
             breakdown.append(
                 f"  [dim]•[/dim] {key} ×{len(points_list)} → [bold]{rule_points:.1f}[/bold] pts"
             )
-        if low_rules:
-            low_points = min(low_total, LOW_SIGNAL_CAP)
-            base_score += low_points
-            capped = f" (capped from {low_total:.1f})" if low_total > LOW_SIGNAL_CAP else ""
+
+        np_total = min(sum(aggregate_rule_points(v) for v in nonprod_contributions.values()), NON_PRODUCTION_CAP)
+        weakness_total = sum(aggregate_rule_points(v) for v in weak_contributions.values())
+        if weak_nonprod:
+            weakness_total += min(sum(aggregate_rule_points(v) for v in weak_nonprod.values()), NON_PRODUCTION_CAP)
+        weak_rules = sorted(
+            ((k, aggregate_rule_points(v), len(v)) for k, v in weak_contributions.items()), key=lambda t: -t[1]
+        )
+
+        # Weak evidence shares ONE ceiling. Separate caps stacked (8 + 10 + 20 = 38, x1.4 for a
+        # package = 53 = HOLD) so a package with nothing but noise could be blocked.
+        context_raw = low_total + np_total + weakness_total
+        context_points = 0.0  # added after the context multiplier: x1.4 amplifies evidence, not noise
+        if context_raw > 0:
+            context_points = min(context_raw, CONTEXT_CAP)
+            parts = []
+            if low_total:
+                parts.append(f"{low_rules} low-severity/heuristic rules {low_total:.1f}")
+            if np_total:
+                n_hits = sum(len(v) for v in nonprod_contributions.values())
+                parts.append(f"tests/docs/examples ({n_hits} findings) {np_total:.1f}")
+            if weakness_total:
+                parts.append(f"code weaknesses ({len(weak_contributions) + len(weak_nonprod)} rules) {weakness_total:.1f}")
+            capped = f", capped from {context_raw:.1f}" if context_raw > CONTEXT_CAP else ""
             breakdown.append(
-                f"  [dim]•[/dim] Low-severity context signals ({low_rules} rules) → [bold]{low_points:.1f}[/bold] pts{capped}"
-            )
-        if nonprod_contributions:
-            np_total = sum(aggregate_rule_points(v) for v in nonprod_contributions.values())
-            np_points = min(np_total, NON_PRODUCTION_CAP)
-            base_score += np_points
-            capped = f" (capped from {np_total:.1f})" if np_total > NON_PRODUCTION_CAP else ""
-            n_hits = sum(len(v) for v in nonprod_contributions.values())
-            breakdown.append(
-                f"  [dim]•[/dim] Tests/docs/examples/type declarations ({n_hits} findings) → [bold]{np_points:.1f}[/bold] pts{capped}"
+                f"  [dim]•[/dim] Context & weakness signals ({'; '.join(parts)}{capped}) → [bold]{context_points:.1f}[/bold] pts"
             )
 
         if not contributing_findings:
@@ -316,10 +456,13 @@ class RiskAggregator:
             context_multiplier = 0.3
             ctx_reason = "documentation (minimal risk)"
 
-        if abs(context_multiplier - 1.0) > 1e-9:
+        if abs(context_multiplier - 1.0) > 1e-9 and score > 0:
             adjustment = score * context_multiplier - score
             score *= context_multiplier
             breakdown.append(f"  [yellow]⚡ Context Multiplier ({ctx_reason})[/yellow] → x{context_multiplier} (added [bold]{adjustment:.1f}[/bold] pts)")
+
+        # Weak evidence is not amplified for packages (it may still be reduced for test/doc files).
+        score += context_points * min(1.0, context_multiplier)
 
         # ── Step 4: Correlation Bonuses ───────────────────────────────────────
         # Correlations require the signals to co-occur in ONE file (a dropper downloads and
@@ -452,4 +595,21 @@ class RiskAggregator:
         else:
             verdict = Verdict.ABORT
 
-        return PRIScore(score=final_score, verdict=verdict, breakdown=breakdown)
+        weakness_score = max(0, min(100, int(weakness_total)))
+        level = weakness_level(weakness_score)
+        if weakness_total > 0:
+            breakdown.append("")
+            breakdown.append(
+                f"[bold]Code Weakness Score: {weakness_score}/100 ({level})[/bold] "
+                "[dim]— SAST/CVE/misconfiguration findings; reported separately, adds at most "
+                f"{WEAKNESS_PRI_CAP:.0f} pts to the risk score[/dim]"
+            )
+            for key, pts, count in weak_rules[:8]:
+                breakdown.append(f"  [dim]•[/dim] {key} ×{count} → [bold]{pts:.1f}[/bold] pts")
+            if len(weak_rules) > 8:
+                breakdown.append(f"  [dim]• … {len(weak_rules) - 8} more rules[/dim]")
+
+        return PRIScore(
+            score=final_score, verdict=verdict, breakdown=breakdown,
+            weakness_score=weakness_score, weakness_level=level,
+        )

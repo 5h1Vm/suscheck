@@ -128,3 +128,41 @@ def test_python_ast_imports_ignore_docstrings_and_relative_imports():
     src = '"""Docs.\n\nfrom the response we import the cookie jar.\n"""\nimport os.path, requests as r\nfrom . import utils\nfrom urllib3.util import Retry\n'
     assert _python_ast_imports(src) == {"os", "requests", "urllib3"}
     assert _python_ast_imports("print 'py2'") is None
+
+
+def test_each_import_is_looked_up_once_per_scan_across_files(monkeypatch, tmp_path: Path) -> None:
+    """The code scanner creates a new auditor per file; lookups must still not repeat."""
+    from types import SimpleNamespace
+
+    from suscheck.modules.supply_chain import auditor as aud
+
+    calls: list[str] = []
+
+    class _Engine:
+        def scan(self, target):
+            calls.append(target)
+            return SimpleNamespace(findings=[])
+
+    monkeypatch.setattr(aud, "TrustEngine", lambda *a, **k: _Engine(), raising=False)
+    for i in range(5):
+        f = tmp_path / f"m{i}.py"
+        f.write_text("import starlette\nimport pydantic\n")
+        a = aud.SupplyChainAuditor()
+        a.trust_engine = _Engine()
+        a.scan_source_imports(str(f))
+    assert sorted(calls) == ["pypi:pydantic", "pypi:starlette"]
+
+
+def test_shadow_lookups_respect_budget(monkeypatch, tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from suscheck.modules.supply_chain import auditor as aud
+
+    calls: list[str] = []
+    monkeypatch.setattr(aud, "SHADOW_LOOKUP_BUDGET", 3)
+    f = tmp_path / "m.py"
+    f.write_text("\n".join(f"import pkg{i}" for i in range(10)) + "\n")
+    a = aud.SupplyChainAuditor()
+    a.trust_engine = SimpleNamespace(scan=lambda t: calls.append(t) or SimpleNamespace(findings=[]))
+    a.scan_source_imports(str(f))
+    assert len(calls) == 3

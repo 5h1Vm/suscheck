@@ -74,8 +74,12 @@ class CodeScanner:
             print(finding.title)
     """
 
-    def __init__(self, max_file_size: int = MAX_FILE_SIZE):
+    def __init__(self, max_file_size: int = MAX_FILE_SIZE, batch_bandit: bool = False):
         self.max_file_size = max_file_size
+        # batch_bandit: queue Python files and run Bandit once per chunk via flush_bandit()
+        # (directory / package scans) instead of one Bandit process per file.
+        self.batch_bandit = batch_bandit
+        self._bandit_queue: list[str] = []
 
     def scan_file(
         self, file_path: str, language: str = "unknown"
@@ -148,7 +152,10 @@ class CodeScanner:
             result.detectors_ran.append("npm_install_scripts")
         
         # --- Tier 2: Precision SAST (Bandit for Python) ---
-        if language == "python" or file_path.lower().endswith(".py"):
+        if (language == "python" or file_path.lower().endswith(".py")) and self.batch_bandit:
+            self._bandit_queue.append(file_path)
+            result.detectors_ran.append("bandit")
+        elif language == "python" or file_path.lower().endswith(".py"):
             bandit = BanditRunner()
             if bandit.is_installed:
                 b_res = bandit.scan_file(file_path)
@@ -159,6 +166,16 @@ class CodeScanner:
 
         result.scan_duration = time.time() - start_time
         return result
+
+    def flush_bandit(self) -> list[Finding]:
+        """Run Bandit over every Python file queued by scan_file() (batch_bandit=True)."""
+        queued, self._bandit_queue = self._bandit_queue, []
+        if not queued:
+            return []
+        b_res = BanditRunner().scan_files(queued)
+        for err in b_res.errors:
+            logger.warning("Bandit: %s", err)
+        return b_res.findings
 
     def scan_content(
         self,
@@ -181,10 +198,20 @@ class CodeScanner:
         """
         result = CodeScanResult()
 
-        # Unpack deeply obfuscated payloads via Recursive Decoder
+        # Unpack deeply obfuscated payloads via Recursive Decoder (on the original text).
         decoder = RecursiveDecoderEngine()
         deep_layers = decoder.extract_deep_payloads(content, file_path)
-        
+
+        # Comments and docstrings never execute, but they are full of example passwords,
+        # "user:pass@host" URIs, sample keys and prose ("a XOR b"). Blank those lines for every
+        # text detector, keeping line numbers. Assigned strings (payload = """...""") stay.
+        from suscheck.modules.code.layer1.plugin_loader import comment_only_lines
+
+        lines = content.split("\n")
+        skip = comment_only_lines(lines, file_path)
+        if skip:
+            content = "\n".join("" if i in skip else line for i, line in enumerate(lines, start=1))
+
         # Append cleartext layers safely to the end of the content buffer
         # This allows regex detectors to seamlessly flag deep IOCs
         if deep_layers:

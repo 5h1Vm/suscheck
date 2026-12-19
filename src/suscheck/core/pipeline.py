@@ -64,7 +64,7 @@ class ScanPipeline:
         self.aggregator = RiskAggregator()
         self.supply_chain_auditor = SupplyChainAuditor()
         self.repo_scanner = RepoScanner()
-        self.code_scanner = CodeScanner()
+        self.code_scanner = CodeScanner(batch_bandit=True)
         self.config_scanner = ConfigScanner()
         # Resolve max file size (MB -> bytes)
         max_mb = self.config.get("scanning.max_file_size_mb", 50) if self.config else 50
@@ -130,6 +130,7 @@ class ScanPipeline:
                 files_to_scan.append(Path(root) / f)
 
         result.files_total = len(files_to_scan)
+        self._in_directory_scan = True
 
         for p in files_to_scan:
             try:
@@ -173,6 +174,9 @@ class ScanPipeline:
                 if "pipeline" not in result.modules_failed:
                     result.modules_failed.append("pipeline")
                 continue
+
+        self._in_directory_scan = False
+        result.findings.extend(self.code_scanner.flush_bandit())
 
         if not result.coverage_complete:
             skipped_count = result.files_total - result.files_scanned
@@ -257,6 +261,8 @@ class ScanPipeline:
         if should_run_code_scan(det):
             res = self.code_scanner.scan_file(str(path), language=det.language.value)
             findings.extend(res.findings)
+            if not getattr(self, "_in_directory_scan", False):
+                findings.extend(self.code_scanner.flush_bandit())  # standalone call: don't leave work queued
             
             # Shadow Dependency Detection
             if det.language in [Language.PYTHON, Language.JAVASCRIPT]:

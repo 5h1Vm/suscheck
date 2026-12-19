@@ -115,11 +115,15 @@ def execute_tier0_phase(
 
         final_score = max(prior_score := pri_result.score, 100)
         if prior_score < 100:
+            total_idx = next(
+                (i for i, line in enumerate(pri_result.breakdown) if "Total Score:" in line),
+                len(pri_result.breakdown),
+            )
             pri_result.breakdown.insert(
-                -1,
+                total_idx,
                 "  [red]⚡ Tier 0 Short-Circuit[/red] (Known Malicious Hash) -> bumped score to [bold]100/100[/bold]",
             )
-            pri_result.breakdown[-1] = "  [bold]Total Score: 100/100[/bold]"
+            pri_result.breakdown[total_idx + 1:total_idx + 2] = ["  [bold]Total Score: 100/100[/bold]"]
 
         summary = build_scan_summary(
             target=target,
@@ -130,6 +134,8 @@ def execute_tier0_phase(
             scan_duration=time.time() - scan_start,
             vt_result=tier0_result.vt_dict,
             pri_breakdown=pri_result.breakdown,
+            weakness_score=pri_result.weakness_score,
+            weakness_level=pri_result.weakness_level,
         )
 
         console.print(

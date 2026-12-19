@@ -205,6 +205,9 @@ def _is_placeholder(value: str) -> bool:
         "sample", "demo", "CHANGEME", "REPLACE_ME",
         "os.environ", "os.getenv", "env(", "config(",
         "process.env",
+        "user:pass", "username:password", "user:password", "password1", "hunter2",
+        "a secret", "secret-key", "secret_key", "mypassword", "s3cr3t",
+        "%(", "%s", "{{", "{0", "{password", "{pass", "{user", "$1",  # format templates, not values
     )
     if any(ph in lower for ph in placeholders):
         return True
@@ -218,6 +221,13 @@ def _is_placeholder(value: str) -> bool:
         return True
 
     return False
+
+
+_GENERIC_KEYWORD_PATTERNS = frozenset({"CRED-API-KEY", "CRED-SECRET", "CRED-AUTH-TOKEN"})
+
+
+def _looks_random(value: str) -> bool:
+    return any(c.isdigit() for c in value) and len(set(value)) >= 10
 
 
 def _is_in_comment(line: str) -> bool:
@@ -260,6 +270,11 @@ def detect_credentials(
 
                 # Skip placeholders
                 if _is_placeholder(value):
+                    continue
+                # Keyword-based generic patterns ("api_token = '...'") need a value that looks
+                # random: real keys contain digits and many distinct characters; labels such as
+                # "userauth-gssapi-token" do not.
+                if pattern.pattern_id in _GENERIC_KEYWORD_PATTERNS and not _looks_random(value):
                     continue
 
                 # Lower confidence if in a comment
