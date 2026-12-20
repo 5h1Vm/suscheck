@@ -207,6 +207,10 @@ class SupplyChainAuditor:
                 
                 # Tag these as Shadow Dependencies
                 for f in result.findings:
+                    if f.finding_id == "TRUST-TYPOSQUAT" and ecosystem == "pypi":
+                        # A Python import name is not a package name (OpenSSL -> pyopenssl, yaml ->
+                        # pyyaml), so name similarity says nothing. npm require() names are package names.
+                        continue
                     f.description = f"[SHADOW DEP] '{pkg}' found in code imports: {f.description}"
                     f.file_path = file_path # Contextualize for Aggregator
                     findings.append(f)

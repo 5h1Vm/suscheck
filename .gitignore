@@ -26,3 +26,7 @@ build/
 .suscheck/history/
 dashboards/.runtime/
 coverage.xml
+
+# Benchmark downloads (name lists), fetched by benchmarks/*/fetch.sh
+benchmarks/*/data/
+benchmarks/*/out/

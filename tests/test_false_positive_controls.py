@@ -170,11 +170,44 @@ def test_xor_in_prose_comment_is_not_obfuscation() -> None:
 
 
 def test_short_popular_names_are_not_typosquats() -> None:
-    from suscheck.modules.supply_chain.trust_engine import TrustEngine, typosquat_distance_ok
+    from suscheck.modules.supply_chain.typosquat import find_typosquat
 
-    def flagged(name):
-        return any(typosquat_distance_ok(name, p) for p in TrustEngine.POPULAR_PACKAGES)
+    for legit in ("black", "flask", "httpx", "h11", "psycopg2", "mypy-boto3-sqs"):
+        assert find_typosquat(legit, "pypi") is None, legit
+    for squat, target in (("reqeusts", "requests"), ("flaks", "flask"), ("djanog", "django"),
+                          ("nunpy", "numpy"), ("requets", "requests"), ("boto4", "boto3"),
+                          ("aiohtpp", "aiohttp")):
+        m = find_typosquat(squat, "pypi")
+        assert m and m.target == target, (squat, m)
 
-    assert not flagged("black") and not flagged("flask")
-    for squat in ("reqeusts", "flaks", "djanog", "nunpy", "requets", "boto4"):
-        assert flagged(squat), squat
+
+def test_npm_typosquats_and_family_names() -> None:
+    from suscheck.modules.supply_chain.typosquat import find_typosquat
+
+    assert find_typosquat("expresss", "npm").target == "express"
+    assert find_typosquat("loadsh", "npm").target == "lodash"
+    for legit in ("express", "@types/qs", "react", "is-regexp", "@babel/core"):
+        assert find_typosquat(legit, "npm") is None, legit
+
+
+def test_pypi_names_are_normalised() -> None:
+    from suscheck.modules.supply_chain.typosquat import find_typosquat
+
+    assert find_typosquat("Typing_Extensions", "pypi") is None  # same project, PEP 503
+
+
+def test_typosquat_severity_tiers() -> None:
+    from suscheck.core.finding import Severity
+    from suscheck.modules.supply_chain.typosquat import TyposquatMatch, match_severity
+
+    assert match_severity(TyposquatMatch("reqeusts", "requests", 1, 3))[0] == Severity.HIGH
+    assert match_severity(TyposquatMatch("x", "y", 2, 900))[0] == Severity.LOW
+    assert match_severity(TyposquatMatch("expresss", "express", 1, 264)) == (Severity.HIGH, 0.85)
+    assert match_severity(TyposquatMatch("x", "y", 2, 10)) == (Severity.MEDIUM, 0.5)
+
+
+def test_trust_engine_flags_npm_typosquat_offline() -> None:
+    from suscheck.modules.supply_chain.trust_engine import TrustEngine
+
+    res = TrustEngine().scan("npm:expresss")
+    assert [f.finding_id for f in res.findings] == ["TRUST-TYPOSQUAT"] and "name check only" in res.error

@@ -11,50 +11,48 @@ from suscheck.core.finding import Finding, FindingType, Severity
 from suscheck.modules.base import ModuleResult, ScannerModule
 from suscheck.modules.supply_chain.pypi_client import PyPIClient
 from suscheck.modules.supply_chain.depsdev_client import DepsDevClient
+from suscheck.modules.supply_chain.typosquat import (
+    find_typosquat,
+    match_severity,
+    osa_distance,
+    popular_names,
+    typosquat_distance_ok,
+)
 
 
-def osa_distance(a: str, b: str) -> int:
-    """Edit distance where swapping two adjacent letters costs 1 (optimal string alignment).
-
-    Plain Levenshtein counts "flaks" -> "flask" as 2, yet swapped letters are one of the most
-    common typosquatting tricks.
-    """
-    a, b = a.lower(), b.lower()
-    d = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
-    for i in range(len(a) + 1):
-        d[i][0] = i
-    for j in range(len(b) + 1):
-        d[0][j] = j
-    for i in range(1, len(a) + 1):
-        for j in range(1, len(b) + 1):
-            cost = 0 if a[i - 1] == b[j - 1] else 1
-            d[i][j] = min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
-            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
-                d[i][j] = min(d[i][j], d[i - 2][j - 2] + 1)
-    return d[len(a)][len(b)]
-
-
-def typosquat_distance_ok(name: str, popular: str) -> bool:
-    """True if ``name`` is a plausible typosquat of ``popular``.
-
-    Short names are near everything at distance 2 ("black" vs "flask"), so names of six
-    characters or fewer must be within one edit (a swap counts as one).
-    """
-    if name.lower() == popular.lower():
-        return False
-    limit = 1 if min(len(name), len(popular)) <= 6 else 2
-    return osa_distance(name, popular) <= limit
+# Kept importable from here for existing callers.
+__all__ = ["TrustEngine", "osa_distance", "typosquat_distance_ok"]
 
 
 class TrustEngine(ScannerModule):
     """Calculates supply chain health signals for a package."""
 
-    # Hand-mapped list of high-value targets for typosquatting checks
-    POPULAR_PACKAGES = {
-        "requests", "urllib3", "numpy", "pandas", "flask", 
-        "django", "fastapi", "pytest", "boto3", "botocore",
-        "matplotlib", "scipy", "scikit-learn", "tensorflow", "pytorch"
-    }
+    # Top 15 PyPI names, kept for callers that expect a small fixed set; detection uses the
+    # bundled ranked lists in suscheck/data (see typosquat.py).
+    POPULAR_PACKAGES = frozenset(popular_names("pypi")[:15])
+
+    @staticmethod
+    def typosquat_findings(pkg_name: str, ecosystem: str) -> list[Finding]:
+        match = find_typosquat(pkg_name, ecosystem)
+        if not match:
+            return []
+        severity, confidence = match_severity(match)
+        return [
+            Finding(
+                module="trust_engine",
+                finding_id="TRUST-TYPOSQUAT",
+                title=f"Potential Typosquat of '{match.target}'",
+                description=(
+                    f"Package name '{pkg_name}' is {match.distance} edit(s) from '{match.target}' "
+                    f"(#{match.rank} most downloaded on {ecosystem}). Check you typed the name you meant."
+                ),
+                severity=severity,
+                finding_type=FindingType.TYPOSQUATTING,
+                confidence=confidence,
+                mitre_ids=["T1195.002"],
+                evidence={"imitates": match.target, "distance": match.distance, "target_rank": match.rank},
+            )
+        ]
 
     def _extract_cvss_score(self, advisory: dict) -> float | None:
         """Best-effort CVSS extraction from deps.dev advisory payloads."""
@@ -114,40 +112,28 @@ class TrustEngine(ScannerModule):
             ecosystem, pkg_name = "pypi", target
             
         ecosystem = ecosystem.lower()
+        # 1. Typosquat Detection (15%) - Run BEFORE metadata lookup
+        # Catch dangerous names even if they don't exist on the registry (yet).
+        findings.extend(self.typosquat_findings(pkg_name, ecosystem))
         if ecosystem != "pypi":
             return ModuleResult(
-                module_name=self.name, 
-                findings=[], 
+                module_name=self.name,
+                findings=findings,
                 scan_duration=time.time() - start_time,
-                error=f"Ecosystem {ecosystem} not supported yet in v1. Available: pypi"
+                # npm gets the name check only, so coverage still reports trust scoring as skipped.
+                error=(
+                    "npm: typosquat name check only; reputation scoring supports pypi"
+                    if ecosystem == "npm"
+                    else f"Ecosystem {ecosystem} not supported yet. Available: pypi, npm (name check)"
+                ),
             )
 
         score_components = {
-            "typosquat": 1.0, "maintainer": 1.0, "takeover": 1.0,
+            "typosquat": 0.0 if findings else 1.0, "maintainer": 1.0, "takeover": 1.0,
             "abandoned": 1.0, "delta": 1.0, "confusion": 1.0,
             "install": 1.0, "metadata": 1.0, "cves": 1.0
         }
         account_age = None
-        
-        # 1. Typosquat Detection (15%) - Run BEFORE metadata lookup
-        # Catch dangerous names even if they don't exist yet on PyPI
-        if pkg_name not in self.POPULAR_PACKAGES:
-            for pop_pkg in self.POPULAR_PACKAGES:
-                if typosquat_distance_ok(pkg_name, pop_pkg):
-                    score_components["typosquat"] = 0.0
-                    findings.append(
-                        Finding(
-                            module="trust_engine",
-                            finding_id="TRUST-TYPOSQUAT",
-                            title=f"Potential Typosquat of '{pop_pkg}'",
-                            description=f"Package name '{pkg_name}' is dangerously close to popular package '{pop_pkg}'.",
-                            severity=Severity.HIGH,
-                            finding_type=FindingType.TYPOSQUATTING,
-                            confidence=0.85,
-                            mitre_ids=["T1189"]
-                        )
-                    )
-                    break
 
         # 1.5 Fetch PyPI Metadata
         pypi_client = PyPIClient()

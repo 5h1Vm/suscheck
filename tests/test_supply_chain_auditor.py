@@ -166,3 +166,11 @@ def test_shadow_lookups_respect_budget(monkeypatch, tmp_path: Path) -> None:
     a.trust_engine = SimpleNamespace(scan=lambda t: calls.append(t) or SimpleNamespace(findings=[]))
     a.scan_source_imports(str(f))
     assert len(calls) == 3
+
+
+def test_python_import_names_are_not_typosquat_checked(tmp_path: Path) -> None:
+    """`import OpenSSL` is the pyopenssl package: an import name is not a package name."""
+    sample = tmp_path / "tls.py"
+    sample.write_text("import OpenSSL\n", encoding="utf-8")
+    findings = SupplyChainAuditor().scan_source_imports(str(sample))
+    assert not [f for f in findings if f.finding_id == "TRUST-TYPOSQUAT"]

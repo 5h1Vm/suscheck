@@ -52,7 +52,7 @@ suscheck scan npm:@types/node@20.1.0
 Install-time hooks (`preinstall` / `install` / `postinstall`) are graded: routine build steps such as
 `node-gyp rebuild` are LOW, unknown commands MEDIUM, inline code or decoding HIGH, and download-and-run
 (`curl … | sh`, `node -e` spawning processes) CRITICAL. The same check runs on any `package.json` in a local scan.
-npm trust scoring (maintainers, age, typosquatting) is not implemented yet, so npm reports show supply-chain as not run.
+npm packages get the typosquat name check; npm reputation scoring (maintainers, age) is not implemented yet, so npm reports still list supply-chain trust as not run (only the name check ran).
 
 ### Scan Profiles (Built-In)
 SusCheck currently provides four built-in profiles:
@@ -296,6 +296,12 @@ How the risk score treats evidence:
 - **Validation** (`benchmarks/benign/RESULTS.md`): 41 widely used PyPI/npm packages and server repos give
   **0 HOLD/ABORT** (36 CLEAR, 5 CAUTION). Inert malicious samples: npm dropper 100 ABORT, malicious MCP
   config 88 ABORT, env stealer 44 HOLD, obfuscated `setup.py` 35 static / 41 HOLD with `--ai`.
+- **Typosquat check** (`benchmarks/names/RESULTS.md`): names are compared with the top 1,000 PyPI/npm packages
+  (all 15k/21k popular names are trusted as themselves), with a filter for legitimate siblings
+  (`psycopg2`, `@types/*`, `mypy-boto3-*`). Tested on 224,000 known-malicious names from OpenSSF: catches 7.1% of
+  malicious PyPI names (4× the old check) with 1.6% false hits on held-out legitimate packages. One-edit
+  matches are HIGH (89% precision on PyPI); two-edit matches are MEDIUM/LOW hints. Most malicious packages
+  are not lookalikes, so the content checks do the main work.
 
 ### 6. Code quality
 SusCheck's own code is analysed by [SonarCloud](https://sonarcloud.io/project/overview?id=5h1Vm_suscheck) (Automatic Analysis on every push; settings in `.sonarcloud.properties`). The GitHub Actions workflow runs the full test suite plus the regression matrix.

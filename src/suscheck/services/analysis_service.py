@@ -71,6 +71,7 @@ def execute_package_trust_phase(
     # and coverage reports supply_chain as skipped so the result is not mistaken for complete.
     if trust_res is not None and trust_res.error:
         console.print(f"[yellow]Supply chain trust scan skipped:[/yellow] {trust_res.error}")
+        trust_findings = trust_res.findings or []  # partial checks (npm name check) still count
     elif trust_res is not None:
         trust_score = trust_res.trust_score
         trust_findings = trust_res.findings or []
