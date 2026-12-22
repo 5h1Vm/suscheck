@@ -103,13 +103,14 @@ class TrustEngine(ScannerModule):
         
         # Parse target. e.g. "pypi:requests@2.31.0" or just "requests@2.31.0"
         version = None
-        if "@" in target:
-            target, version = target.split("@", 1)
-
         if ":" in target:
             ecosystem, pkg_name = target.split(":", 1)
         else:
             ecosystem, pkg_name = "pypi", target
+        # The version follows the LAST "@" after position 0: npm scopes start with "@".
+        at = pkg_name.rfind("@")
+        if at > 0:
+            pkg_name, version = pkg_name[:at], pkg_name[at + 1:] or None
             
         ecosystem = ecosystem.lower()
         # 1. Typosquat Detection (15%) - Run BEFORE metadata lookup

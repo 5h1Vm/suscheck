@@ -119,9 +119,10 @@ def apply_triage_response(findings: list[Finding], data: dict[str, Any]) -> floa
             f.ai_explanation = exp.strip()[:4000]
         lfp = item.get("likely_false_positive")
         if isinstance(lfp, bool):
-            if lfp and is_high_impact(f):
+            if lfp and (is_high_impact(f) or f.severity not in (Severity.LOW, Severity.INFO)):
                 # Scanned code reaches the model (code_snippet), so a planted comment could talk it
-                # into clearing real malware. High-impact findings are only flagged for a human.
+                # into clearing real malware. The AI may dismiss LOW/INFO noise; anything MEDIUM or
+                # above, or high-impact, is only flagged for a human (skeptic fix B6).
                 f.needs_human_review = True
                 f.review_reason = "AI suggested a false positive; high-impact findings need human confirmation"
             else:

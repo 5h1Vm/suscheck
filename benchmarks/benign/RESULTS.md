@@ -1,6 +1,13 @@
 # Score validation: benign false positives and malicious detection
 
-Run on 2026-12-19 with static engines only (`--no-ai --no-vt`). Reproduce with `bash benchmarks/benign/run.sh`.
+Run on 2026-12-23 with static engines only (`--no-ai --no-vt`), after the skeptic-review fixes. Reproduce with `bash benchmarks/benign/run.sh`.
+
+> **This is a development set, not a held-out test.** The scoring was tuned while looking at these 41 targets, so the
+> numbers below say the scorer is not obviously noisy on popular code; they are not a false-positive rate.
+> **Why the numbers got worse on 2026-12-23:** the earlier run (36 CLEAR / 5 CAUTION / 0 HOLD) was produced while a bug
+> stopped the Python/JavaScript rule files loading for package scans. With the rules loading, four packages first went
+> to HOLD. Three were fixed at the cause (a `Function(` rule that matched `isFunction(`; env-harvesting + a docs link
+> 70 lines away counted as exfiltration; urllib3's `dummyserver/` test certificates treated as production). One remains.
 
 ## What the two scores mean
 
@@ -16,14 +23,19 @@ Run on 2026-12-19 with static engines only (`--no-ai --no-vt`). Reproduce with `
 
 | Category | Targets | CLEAR | CAUTION | HOLD/ABORT |
 |---|---:|---:|---:|---:|
-| PyPI web frameworks (flask, fastapi, django, gunicorn, uvicorn, starlette) | 6 | 6 | 0 | 0 |
-| PyPI libraries (httpx, click, rich, pyyaml, urllib3, jinja2, pydantic, sqlalchemy) | 8 | 7 | 1 | 0 |
-| PyPI system / network (paramiko, psutil, boto3, docker) | 4 | 4 | 0 | 0 |
-| npm web (express, koa, fastify, socket.io, jsonwebtoken, dotenv) | 6 | 6 | 0 | 0 |
-| npm libraries (react, axios, commander, debug, ws, uuid, moment) | 7 | 7 | 0 | 0 |
+| PyPI web frameworks (flask, fastapi, django, gunicorn, uvicorn, starlette) | 6 | 4 | 1 | 1 (gunicorn) |
+| PyPI libraries (httpx, click, rich, pyyaml, urllib3, jinja2, pydantic, sqlalchemy) | 8 | 4 | 4 | 0 |
+| PyPI system / network (paramiko, psutil, boto3, docker) | 4 | 1 | 3 | 0 |
+| npm web (express, koa, fastify, socket.io, jsonwebtoken, dotenv) | 6 | 5 | 1 | 0 |
+| npm libraries (react, axios, commander, debug, ws, uuid, moment) | 7 | 6 | 1 | 0 |
 | npm with install scripts (bcrypt, sharp, puppeteer, esbuild, husky, nodemon, sqlite3) | 7 | 5 | 2 | 0 |
 | Server repositories (pallets/flask, expressjs/express, encode/starlette) | 3 | 1 | 2 | 0 |
-| **Total** | **41** | **36** | **5** | **0 (0%)** |
+| **Total** | **41** | **26** | **14** | **1 (2.4%)** |
+
+**The remaining false HOLD (gunicorn, 50).** `gunicorn/config.py` contains a real public IP inside help text
+(`134.213.44.18`) and a dynamic `__import__` for worker classes. Same-file "network + execution" is the staged-attack
+correlation (+30). This is the known weakness of file-level correlation without data flow; it is left visible rather
+than special-cased.
 
 The Code Weakness score separates what the risk score deliberately does not. For example:
 

@@ -32,16 +32,22 @@ _NON_PRODUCTION_DIRS = frozenset({
     "test", "tests", "testing", "__tests__", "spec", "specs", "fixtures", "testdata",
     "example", "examples", "docs", "doc", "samples",
     ".devcontainer", "benchmarks", "bench",
+    "mock", "mocks", "fake", "fakes", "stub", "stubs", "dummy", "dummies",
 })
 
 
 # Variants such as docs_src, test_data, examples-old, tutorial_01 (not "docker", "testimony").
 _NON_PRODUCTION_PREFIX = re.compile(
-    r"^(?:(?:docs?|tests?|examples?|samples?|demos?|tutorials?|benchmarks?)[_\-.]|dummy|mock|fake|stub)"
+    r"^(?:(?:docs?|tests?|examples?|samples?|demos?|tutorials?|benchmarks?)[_\-.]|dummy)"
 )
 
 
-_DOC_FILE = re.compile(r"(?:^|[\\/])(?:readme|changelog|changes|history|contributing)[^\\/]*$|\.(?:md|rst|adoc)$")
+# Documentation needs a documentation name AND no code extension: HISTORY.rst is docs, history.py
+# is code (skeptic fix B8: the old pattern let any file named history*/changes* skip scoring).
+_DOC_FILE = re.compile(
+    r"(?:^|[\\/])(?:readme|changelog|changes|history|contributing|authors|notice)(?:\.(?:md|rst|txt|adoc))?$"
+    r"|\.(?:md|rst|adoc)$"
+)
 
 
 # Generated dependency manifests: full of hashes and registry URLs by design.
@@ -79,6 +85,9 @@ _OBFUSCATION_TYPES = frozenset({
     FindingType.POLYGLOT, FindingType.FILE_MISMATCH,
 })
 _EXECUTION_TYPES = frozenset({FindingType.SUSPICIOUS_BEHAVIOR, FindingType.DANGEROUS_FUNCTION, FindingType.REVERSE_SHELL})
+
+# A plain URL completes credential exfiltration only within this many lines of the harvesting.
+EXFIL_URL_WINDOW = 25
 
 # name -> (bonus points, breakdown label)
 CORRELATIONS: dict[str, tuple[float, str]] = {
@@ -129,7 +138,6 @@ def _is_execution(f: Finding) -> bool:
 def matched_correlations(findings: list[Finding], has_low_trust: bool) -> set[str]:
     """Return the correlation patterns satisfied by one co-located group of findings."""
     types = {f.finding_type for f in findings}
-    has_any_network = bool(types & _NETWORK_TYPES)
     has_network = any(_is_strong_network(f) for f in findings)
     # Same principle as network: a LOW "looks like base64" string is not evasion evidence.
     has_obfuscation = any(
@@ -155,8 +163,18 @@ def matched_correlations(findings: list[Finding], has_low_trust: bool) -> set[st
         matched.add("COMPROMISED_REPO")
     if FindingType.MCP_OVERPRIVILEGE in types and (has_network or has_obfuscation):
         matched.add("MCP_ATTACK")
-    # Harvesting env/secrets is specific on its own, so any outbound URL completes the pattern.
-    if FindingType.DATA_EXFILTRATION in types and has_any_network:
+    # Env/secret harvesting plus network evidence: strong network anywhere in the file, or any
+    # URL near the harvesting code. Real stealers post to ordinary HTTPS URLs, so a plain URL
+    # must count; but a docs link 70 lines away in a help string (pydantic's env_settings.py, a
+    # false HOLD once the Python rules loaded) is not exfiltration.
+    harvest_lines = [f.line_number for f in findings
+                     if f.finding_type == FindingType.DATA_EXFILTRATION and f.line_number]
+    url_near_harvest = any(
+        f.finding_type in _NETWORK_TYPES and f.line_number
+        and any(abs(f.line_number - h) <= EXFIL_URL_WINDOW for h in harvest_lines)
+        for f in findings
+    )
+    if FindingType.DATA_EXFILTRATION in types and (has_network or url_near_harvest):
         matched.add("CREDENTIAL_EXFILTRATION")
     return matched
 

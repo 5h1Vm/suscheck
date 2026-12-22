@@ -55,6 +55,9 @@ class DirectoryScanResult:
             return 100.0
         return round((self.files_scanned / self.files_total) * 100.0, 2)
 
+_BLOCKING_SKIPS = frozenset({"file_too_large", "read_error", "binary_file"})
+
+
 class ScanPipeline:
     """Orchestrates complex scan workflows like recursive directory traversal."""
 
@@ -261,6 +264,21 @@ class ScanPipeline:
         if should_run_code_scan(det):
             res = self.code_scanner.scan_file(str(path), language=det.language.value)
             findings.extend(res.findings)
+            if res.skipped_reason in _BLOCKING_SKIPS:
+                # Not analysed is not clean: padding a file past the size limit or with control
+                # bytes must not turn it into a silent pass.
+                findings.append(Finding(
+                    module="pipeline",
+                    finding_id="PIPELINE-FILE-NOT-SCANNED",
+                    title=f"File not analysed ({res.skipped_reason.replace('_', ' ')})",
+                    description=f"{path} was skipped by the code scanner: {res.skipped_reason}. Coverage is partial.",
+                    severity=Severity.INFO,
+                    finding_type=FindingType.REVIEW_NEEDED,
+                    confidence=1.0,
+                    file_path=str(path),
+                    needs_human_review=True,
+                    review_reason=f"Code scanner skipped file: {res.skipped_reason}",
+                ))
             if not getattr(self, "_in_directory_scan", False):
                 findings.extend(self.code_scanner.flush_bandit())  # standalone call: don't leave work queued
             

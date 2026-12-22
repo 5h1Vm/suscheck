@@ -356,6 +356,8 @@ class DashboardRequestHandler(SimpleHTTPRequestHandler):
             "-m",
             "suscheck",
             "scan",
+            "--fail-on",
+            "never",  # a risky verdict is a result to display, not a failed run
             "--profile",
             profile,
             "--format",

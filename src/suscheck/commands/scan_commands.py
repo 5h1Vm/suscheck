@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import sys
 import time
 from enum import Enum
 from pathlib import Path
@@ -120,6 +119,27 @@ PROFILE_DEFAULTS: dict[ScanProfile, dict[str, bool]] = {
 }
 
 
+_VERDICT_RANK = {"clear": 0, "caution": 1, "hold": 2, "abort": 3}
+
+
+def _finish(summary, fail_on):
+    """Return the summary, or exit 1 when the verdict reaches ``--fail-on`` (CI gating).
+
+    Direct Python callers (install/clone/connect wrappers) do not pass ``fail_on`` and get the
+    Typer OptionInfo default, which never exits: they apply their own policy to the summary.
+    """
+    level = fail_on.lower() if isinstance(fail_on, str) else "never"
+    if level == "never" or summary is None:
+        return summary
+    if level not in _VERDICT_RANK:
+        raise typer.BadParameter("--fail-on must be caution, hold, abort or never")
+    verdict = getattr(summary, "verdict", None)
+    verdict = getattr(verdict, "value", verdict)
+    if _VERDICT_RANK.get(str(verdict).lower(), -1) >= _VERDICT_RANK[level]:
+        raise typer.Exit(1)
+    return summary
+
+
 def register_scan_command(app: typer.Typer, *, console: Console, version: str):
     """Register scan command and return callable for internal wrappers."""
 
@@ -142,6 +162,12 @@ def register_scan_command(app: typer.Typer, *, console: Console, version: str):
             help="Report format: 'terminal' (rich output), 'json', 'markdown', 'html'",
         ),
         output: Optional[Path] = typer.Option(None, "--output", "-o", help="Save report to file (optional; default prints to terminal)"),
+        fail_on: str = typer.Option(
+            "hold",
+            "--fail-on",
+            help="Exit with code 1 when the verdict reaches this level: caution, hold (default), abort, or never. "
+            "Use in CI to block risky artifacts.",
+        ),
         ai: bool = typer.Option(False, "--ai", help="Override profile: enable AI-powered triage"),
         ai_deep: Optional[bool] = typer.Option(
             None,
@@ -357,7 +383,7 @@ def register_scan_command(app: typer.Typer, *, console: Console, version: str):
             if not is_likely_package and not is_likely_openvas_network_target:
                 console.print(f"\n[bold red]FATAL: Artifact not found at source:[/bold red] {target}")
                 console.print("[dim]Ensure the path is correct or specify a valid package name.[/dim]")
-                sys.exit(1)
+                raise typer.Exit(2)
 
         detector = AutoDetector(config_mgr)
         detection = detector.detect(target)
@@ -509,7 +535,7 @@ def register_scan_command(app: typer.Typer, *, console: Console, version: str):
                 if report_path:
                     console.print(f"\n[bold green]✓[/bold green] Directory report saved: [cyan]{report_path}[/cyan]")
 
-            return summary
+            return _finish(summary, fail_on)
 
         detection = detector.detect(target)
 
@@ -595,7 +621,7 @@ def register_scan_command(app: typer.Typer, *, console: Console, version: str):
             console=console,
         )
         if tier0_phase.short_circuit_summary is not None:
-            return tier0_phase.short_circuit_summary
+            return _finish(tier0_phase.short_circuit_summary, fail_on)
 
         all_findings.extend(tier0_phase.findings)
         vt_dict = tier0_phase.vt_dict
@@ -912,6 +938,6 @@ def register_scan_command(app: typer.Typer, *, console: Console, version: str):
             except Exception as e:
                 console.print(f"\n[bold red]✗[/bold red] Failed to save report: {e}")
 
-        return summary
+        return _finish(summary, fail_on)
 
     return scan

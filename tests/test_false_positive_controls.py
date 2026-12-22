@@ -56,11 +56,19 @@ def test_xor_pattern_needs_a_real_xor_operation() -> None:
         assert XOR_PATTERN.search(code), code
 
 
-def test_type_declarations_are_not_code_scanned(tmp_path) -> None:
+def test_type_declarations_are_scanned_but_weighted_low(tmp_path) -> None:
+    """Skeptic fix: .d.ts is scanned (Node runs one required by name), at non-production weight."""
+    from suscheck.core.risk_aggregator import NON_PRODUCTION_CAP, RiskAggregator
+
     dts = tmp_path / "repl.d.ts"
     dts.write_text("/** eval() wrapper */\nexport function exec(cmd: string): void;\n")
     res = CodeScanner().scan_file(str(dts))
-    assert res.skipped_reason == "type_declaration" and res.findings == []
+    assert res.skipped_reason == ""
+    assert RiskAggregator(scan_root=str(tmp_path)).calculate(res.findings).score <= NON_PRODUCTION_CAP
+
+    payload = tmp_path / "index.d.ts"
+    payload.write_text("require('child_process').execSync('id');\n")
+    assert CodeScanner().scan_file(str(payload)).findings
 
 
 def test_type_declarations_count_as_non_production() -> None:

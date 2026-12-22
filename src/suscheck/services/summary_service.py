@@ -65,6 +65,10 @@ def derive_coverage_contract(
         note = f"{finding.finding_id}: {finding.title}"
         coverage_notes.append(note)
         blocking_notes.append(note)
+    # Informational gaps (e.g. compiled binaries in a package): shown, not blocking.
+    for finding in findings:
+        if finding.finding_id.startswith("PIPELINE-") and not finding.needs_human_review:
+            coverage_notes.append(f"{finding.finding_id}: {finding.title}")
 
     dep_db_states = [
         str((finding.evidence or {}).get("dependency_db_state", "")).strip().lower()
@@ -86,6 +90,15 @@ def derive_coverage_contract(
     ran = set(modules_ran or [])
     failed = set(modules_failed or [])
     skipped = set(modules_skipped or [])
+
+    # A module that was asked to run and failed has not covered the target. Reporting "complete"
+    # here would let install/clone/connect pass content nobody analysed. (mcp_dynamic is optional
+    # and reported through the MCP phase notes below.)
+    hard_failures = sorted(failed - {"mcp_dynamic", "ai_triage", "ai_review"})
+    if hard_failures:
+        note = f"Modules failed: {', '.join(hard_failures)}"
+        coverage_notes.append(note)
+        blocking_notes.append(note)
     artifact_lower = (artifact_type or "").lower()
     is_mcp_context = artifact_lower == "mcp_server" or "mcp" in ran or "mcp" in skipped
 

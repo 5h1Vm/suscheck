@@ -11,7 +11,7 @@ mitre_ids = ["T1059.007", "T1140"]
 [[rules]]
 id = "FUNC-JS-FUNCTION"
 name = "Function() constructor"
-regex = '(?:new\s+)?Function\s*\('
+regex = '(?<![\w.$])(?:new\s+)?Function\s*\('
 severity = "high"
 confidence = 0.65
 finding_type = "suspicious_behavior"

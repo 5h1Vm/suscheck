@@ -62,6 +62,22 @@ def _is_binary_file(file_path: str) -> bool:
         return False
 
 
+_SUFFIX_LANGUAGE = {
+    ".py": "python", ".pyw": "python", ".pyi": "python",
+    ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "javascript",
+    ".ts": "typescript", ".tsx": "typescript", ".mts": "typescript", ".cts": "typescript",
+    ".sh": "bash", ".bash": "bash", ".zsh": "bash",
+    ".bat": "batch", ".cmd": "batch",
+    ".ps1": "powershell", ".psm1": "powershell", ".psd1": "powershell",
+    ".php": "php", ".java": "java", ".html": "html", ".htm": "html",
+}
+
+
+def language_for_path(file_path: str) -> str:
+    """Language from the file suffix ("unknown" if none applies)."""
+    return _SUFFIX_LANGUAGE.get(os.path.splitext(file_path)[1].lower(), "unknown")
+
+
 class CodeScanner:
     """Layer 1 — Language-agnostic code scanner.
 
@@ -95,6 +111,10 @@ class CodeScanner:
         """
         start_time = time.time()
         result = CodeScanResult()
+        if not language or language == "unknown":
+            # Callers that only know a path (package and archive scans) still get the language's
+            # rule pack; without this only the universal rules ran on downloaded packages.
+            language = language_for_path(file_path)
 
         # ── Validate input ────────────────────────────────
         if not os.path.isfile(file_path):
@@ -102,13 +122,9 @@ class CodeScanner:
             result.skipped_reason = "file_not_found"
             return result
 
-        from suscheck.core.risk_aggregator import is_type_declaration
-
-        if is_type_declaration(file_path):
-            # Type-only file: no runtime code, and its JSDoc is full of API examples (eval, exec...).
-            result.skipped_reason = "type_declaration"
-            result.scan_duration = time.time() - start_time
-            return result
+        # .d.ts files ARE scanned: Node will run one that is required by its explicit name, so a
+        # "types" file can carry code. Their hits are weighted as non-production in the score
+        # (risk_aggregator.is_type_declaration), which keeps JSDoc API examples from dominating.
 
         file_size = os.path.getsize(file_path)
         if file_size > self.max_file_size:

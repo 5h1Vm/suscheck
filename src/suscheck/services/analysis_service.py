@@ -27,7 +27,14 @@ NPM_REGISTRY = "https://registry.npmjs.org/"
 _NPM_NAME_RE = re.compile(r"^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$")
 _NPM_VERSION_RE = re.compile(r"^[0-9A-Za-z.+_~-]+$")
 _CONFIG_SUFFIXES = (".yml", ".yaml", ".tf", ".json")
-_CODE_SUFFIXES = (".py", ".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx", ".sh", ".ps1", ".rb", ".go", ".php")
+_CODE_SUFFIXES = (
+    ".py", ".pyw", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx",
+    ".sh", ".bash", ".ps1", ".psm1", ".bat", ".cmd", ".rb", ".go", ".php", ".pl", ".lua",
+)
+# Shipped content we cannot analyse statically. Recorded on the report (not blocking): compiled
+# extensions are normal in popular packages (numpy, psutil, sharp, esbuild).
+_NATIVE_SUFFIXES = (".so", ".pyd", ".dll", ".dylib", ".node", ".exe", ".pyc", ".pyo", ".wasm", ".jar")
+_NESTED_ARCHIVE_SUFFIXES = (".zip", ".whl", ".tar", ".tgz", ".tar.gz", ".tar.bz2", ".tar.xz", ".gz", ".7z", ".rar")
 
 
 def execute_package_trust_phase(
@@ -104,19 +111,89 @@ def _safe_extract_tar(archive: tarfile.TarFile, dest: str) -> None:
         archive.extract(member, dest_root)
 
 
-def _extract_artifact(src: str, fname: str, ext_dir: str, console: Console) -> None:
+def _extract_artifact(src: str, fname: str, ext_dir: str, console: Console) -> str | None:
+    """Extract one artifact; return an error message if it could not be extracted completely."""
     try:
         if fname.endswith((".whl", ".zip")):
             # zipfile.extractall strips absolute paths and ".." components.
             with zipfile.ZipFile(src, "r") as zf:
                 zf.extractall(ext_dir)
-        elif fname.endswith((".tar.gz", ".tgz", ".tar")):
+        elif fname.endswith((".tar.gz", ".tgz", ".tar", ".tar.bz2", ".tar.xz")):
             with tarfile.open(src, "r:*") as tf:
                 _safe_extract_tar(tf, ext_dir)
         else:
             shutil.copy(src, ext_dir)
-    except (OSError, zipfile.BadZipFile, tarfile.TarError) as e:
+    except (OSError, zipfile.BadZipFile, tarfile.TarError, EOFError) as e:
         console.print(f"  [yellow]Warning: failed to extract {fname}: {e}[/yellow]")
+        return f"{fname}: {e}"
+    return None
+
+
+def _artifact_coverage_findings(
+    extract_errors: list[str], too_large: list[str], not_analysable: list[str]
+) -> list[Finding]:
+    """Say what was NOT analysed. Blocking gaps mark coverage partial so a gate cannot pass them."""
+    out: list[Finding] = []
+    blocking = [("archive could not be fully extracted", e) for e in extract_errors]
+    blocking += [(f"file over {MAX_ARTIFACT_FILE_BYTES // (1024 * 1024)} MB not scanned", p) for p in too_large]
+    if blocking:
+        out.append(Finding(
+            module="pipeline",
+            finding_id="PIPELINE-PACKAGE-CONTENT-UNSCANNED",
+            title=f"{len(blocking)} part(s) of the package were not scanned",
+            description="; ".join(f"{why}: {what}" for why, what in blocking[:10]),
+            severity=Severity.INFO,
+            finding_type=FindingType.REVIEW_NEEDED,
+            confidence=1.0,
+            needs_human_review=True,
+            review_reason="Package content could not be analysed; coverage is partial",
+            evidence={"unscanned": [what for _, what in blocking[:50]], "count": len(blocking)},
+        ))
+    if not_analysable:
+        out.append(Finding(
+            module="pipeline",
+            finding_id="PIPELINE-PACKAGE-BINARIES",
+            title=f"{len(not_analysable)} compiled or archived file(s) not analysed",
+            description=(
+                "Native extensions, bytecode and nested archives are outside static source analysis: "
+                + ", ".join(not_analysable[:8])
+            ),
+            severity=Severity.INFO,
+            finding_type=FindingType.REVIEW_NEEDED,
+            confidence=1.0,
+            evidence={"files": not_analysable[:50], "count": len(not_analysable)},
+        ))
+    return out
+
+
+def _pth_findings(path: str, rel: str) -> list[Finding]:
+    """A .pth line starting with ``import`` runs on EVERY Python start-up, not just on import."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read(200_000).splitlines()
+    except OSError:
+        return []
+    out = []
+    for n, line in enumerate(lines, 1):
+        if line.lstrip().startswith(("import ", "import\t")):
+            out.append(Finding(
+                module="package_artifact",
+                finding_id=f"PKG-PTH-EXEC-{n:04d}",
+                title="Startup hook in .pth file",
+                description=(
+                    f"{rel} line {n} runs Python code every time the interpreter starts, in every "
+                    "program, whether or not this package is imported. Legitimate uses exist "
+                    "(coverage, editable installs); check what it executes."
+                ),
+                severity=Severity.MEDIUM,
+                finding_type=FindingType.SUSPICIOUS_BEHAVIOR,
+                confidence=0.7,
+                file_path=path,
+                line_number=n,
+                code_snippet=line.strip()[:200],
+                mitre_ids=["T1546"],
+            ))
+    return out
 
 
 class ArtifactDownloadError(Exception):
@@ -171,7 +248,9 @@ def download_pypi_artifacts(name: str, version: str | None, dest: str) -> list[s
         if file_resp.status_code != 200:
             raise ArtifactDownloadError(f"HTTP {file_resp.status_code} downloading {filename}")
         data = file_resp.content
-        if expected and hashlib.sha256(data).hexdigest() != expected:
+        if not expected:
+            raise ArtifactDownloadError(f"PyPI listed no SHA-256 for {filename}; refusing an unverifiable file")
+        if hashlib.sha256(data).hexdigest() != expected:
             raise ArtifactDownloadError(f"SHA-256 mismatch for {filename}")
         path = os.path.join(dest, filename)
         with open(path, "wb") as fh:
@@ -312,8 +391,14 @@ def scan_package_artifact(
                 return []
 
             with tempfile.TemporaryDirectory() as ext_dir:
+                extract_errors: list[str] = []
                 for fname in downloaded:
-                    _extract_artifact(os.path.join(dl_dir, fname), fname, ext_dir, console)
+                    # One folder per artifact: a wheel must not overwrite sdist files (or vice versa).
+                    own_dir = os.path.join(ext_dir, re.sub(r"[^A-Za-z0-9._-]", "_", fname))
+                    os.makedirs(own_dir, exist_ok=True)
+                    err = _extract_artifact(os.path.join(dl_dir, fname), fname, own_dir, console)
+                    if err:
+                        extract_errors.append(err)
 
                 from suscheck.modules.code.scanner import CodeScanner
                 from suscheck.modules.config.scanner import ConfigScanner
@@ -330,14 +415,27 @@ def scan_package_artifact(
                 if is_npm:
                     findings.extend(npm_install_script_findings(ext_dir))
 
+                too_large: list[str] = []
+                not_analysable: list[str] = []
                 for root, _dirs, files in os.walk(ext_dir):
                     for f in files:
                         path = os.path.join(root, f)
+                        rel = os.path.relpath(path, ext_dir)
                         lower = f.lower()
+                        if os.path.islink(path):
+                            continue  # extraction already refuses links; never follow one
                         try:
                             if os.path.getsize(path) > MAX_ARTIFACT_FILE_BYTES:
+                                too_large.append(rel)
                                 continue
                         except OSError:
+                            too_large.append(rel)
+                            continue
+                        if lower.endswith(".pth"):
+                            findings.extend(_pth_findings(path, rel))
+                            continue
+                        if lower.endswith(_NATIVE_SUFFIXES) or lower.endswith(_NESTED_ARCHIVE_SUFFIXES):
+                            not_analysable.append(rel)
                             continue
 
                         try:
@@ -355,6 +453,7 @@ def scan_package_artifact(
                             console.print(f"  [dim]Artifact file scan skipped for {f}: {e}[/dim]")
 
                 findings.extend(code_scanner.flush_bandit())
+                findings.extend(_artifact_coverage_findings(extract_errors, too_large, not_analysable))
 
                 try:
                     secret_findings = repo_scanner.scan_file_secrets(ext_dir)

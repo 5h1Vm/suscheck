@@ -225,9 +225,11 @@ def test_build_static_tier1_skip_findings_for_package() -> None:
     assert findings[0].finding_id == "PIPELINE-PACKAGE-STATIC-SKIPPED"
 
 
-def test_build_static_tier1_skip_findings_non_package_is_empty() -> None:
+def test_build_static_tier1_skip_findings_non_package_marks_partial() -> None:
+    """A target that reached this branch had no content scanned: it must say so (skeptic fix B3)."""
     findings = build_static_tier1_skip_findings(target="https://example.com/repo", artifact_type="repository")
-    assert findings == []
+    assert [f.finding_id for f in findings] == ["PIPELINE-REMOTE-NOT-ANALYSED"]
+    assert findings[0].needs_human_review
 
 
 def test_execute_semgrep_phase_when_not_installed(monkeypatch, tmp_path: Path) -> None:

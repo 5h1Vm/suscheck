@@ -163,6 +163,28 @@ CONTENT_PATTERNS: list[tuple[str, Language, float]] = [
 ]
 
 
+_GIT_HOSTS = (
+    "github.com", "gitlab.com", "bitbucket.org", "codeberg.org", "git.sr.ht", "gitea.com",
+    "gitee.com", "dev.azure.com", "ssh.dev.azure.com", "sourceforge.net",
+)
+
+
+def _looks_like_git_url(target: str) -> bool:
+    """A git remote on any host: known forge, ``git@host:path`` or a path ending in ``.git``."""
+    from urllib.parse import urlsplit
+
+    if target.startswith("git@"):
+        return True
+    try:
+        parts = urlsplit(target)
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    if any(host == h or host.endswith("." + h) for h in _GIT_HOSTS):
+        return True
+    return parts.path.rstrip("/").endswith(".git")
+
+
 class AutoDetector:
     def __init__(self, config: Optional["ConfigManager"] = None):
         self.config = config
@@ -223,7 +245,7 @@ class AutoDetector:
 
     def _handle_non_file_target(self, target: str) -> DetectionResult:
         if target.startswith(("http://", "https://", "git@")):
-            if any(host in target for host in ["github.com", "gitlab.com", "bitbucket.org"]):
+            if _looks_like_git_url(target):
                 return DetectionResult(
                     artifact_type=ArtifactType.REPOSITORY,
                     language=Language.UNKNOWN,

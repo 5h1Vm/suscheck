@@ -459,7 +459,26 @@ def execute_remote_repository_tier1_phase(
 def build_static_tier1_skip_findings(*, target: str, artifact_type: str) -> list[Finding]:
     """Return explicit static-scan skip findings for unsupported Tier 1 target forms."""
     if artifact_type != "package":
-        return []
+        # A remote URL that is not a git repository: nothing was downloaded or read, so the
+        # result must say "not analysed", never look like a clean scan.
+        return [
+            Finding(
+                module="pipeline",
+                finding_id="PIPELINE-REMOTE-NOT-ANALYSED",
+                title="Remote target was not analysed",
+                description=(
+                    f"No content of {target} was fetched or scanned ({artifact_type}). "
+                    "Download it and scan the files, or scan its configuration locally."
+                ),
+                severity=Severity.LOW,
+                finding_type=FindingType.REVIEW_NEEDED,
+                confidence=1.0,
+                file_path=target,
+                evidence={"artifact_type": artifact_type},
+                needs_human_review=True,
+                review_reason="Remote target content not analysed",
+            )
+        ]
     return [
         Finding(
             module="pipeline",

@@ -54,6 +54,21 @@ Install-time hooks (`preinstall` / `install` / `postinstall`) are graded: routin
 (`curl … | sh`, `node -e` spawning processes) CRITICAL. The same check runs on any `package.json` in a local scan.
 npm packages get the typosquat name check; npm reputation scoring (maintainers, age) is not implemented yet, so npm reports still list supply-chain trust as not run (only the name check ran).
 
+**Exit codes (for CI):** `suscheck scan` exits **1** when the verdict reaches `--fail-on` (default `hold`;
+choices `caution`, `hold`, `abort`, `never`), **2** when the target is not found, and **0** otherwise.
+
+```bash
+suscheck scan ./my-project --no-ai --fail-on caution   # stricter gate
+```
+
+**Coverage is fail-closed.** A report says `coverage: partial`, and install/clone/connect are blocked, when
+anything was not actually analysed: a file that was too large, unreadable or binary; an archive that would
+not extract; native binaries or nested archives inside a package; a remote URL that is not a package or a
+Git repository (any host: GitHub, GitLab, Codeberg, Azure DevOps, `git@…`, `*.git`); or a scanner that
+failed. A PyPI download without a SHA-256 digest is refused. `.pth` files that run code at interpreter
+start-up are flagged. TypeScript files use the JavaScript rules; `.d.ts` files are scanned but weighted as
+non-production. The AI triage may dismiss LOW/INFO findings only; MEDIUM and above go to human review.
+
 ### Scan Profiles (Built-In)
 SusCheck currently provides four built-in profiles:
 1. `default`
@@ -290,11 +305,18 @@ How the risk score treats evidence:
   The ×1.4 package multiplier amplifies malice evidence only. So weaknesses or noise alone stay at CAUTION
   or below; reaching HOLD needs real malice evidence or a correlation.
 - Correlations need the signals in the **same file** and strong evidence: a public IP or MEDIUM+ network
-  finding (not a documentation URL), MEDIUM+ obfuscation. Weakness findings still join correlations.
+  finding (not a documentation URL), MEDIUM+ obfuscation. Credential exfiltration also counts a plain URL
+  within 25 lines of the environment harvesting. Well-known hosts
+  (`github.com`, `pypi.org`, `docs.python.org` …, matched by host, never by substring) are not indicators;
+  paste sites, dynamic DNS and C2 lists are matched by host and path. Weakness findings still join correlations.
 - Folder names are judged inside the scanned target (a project under `~/examples/` is production code).
-  Comment and docstring lines are not scanned by the text detectors.
-- **Validation** (`benchmarks/benign/RESULTS.md`): 41 widely used PyPI/npm packages and server repos give
-  **0 HOLD/ABORT** (36 CLEAR, 5 CAUTION). Inert malicious samples: npm dropper 100 ABORT, malicious MCP
+  Comment and docstring lines are not scanned by the text detectors. Python uses its own parser (`ast` /
+  `tokenize`) to find them and skips nothing if the file does not parse; JavaScript-family files use a small
+  lexer that knows strings, template literals and regexes, so `/*` inside a string cannot hide code.
+  Files named `history.py` or `changes.js` are code, not documentation.
+- **Validation** (`benchmarks/benign/RESULTS.md`, a development set, not a held-out test): 41 widely used
+  PyPI/npm packages and server repos give **1 HOLD** (gunicorn: a public IP in help text + `__import__` in one file),
+  26 CLEAR, 14 CAUTION. An earlier 0-HOLD result was measured while a bug kept the Python/JS rules from loading. Inert malicious samples: npm dropper 100 ABORT, malicious MCP
   config 88 ABORT, env stealer 44 HOLD, obfuscated `setup.py` 35 static / 41 HOLD with `--ai`.
 - **Typosquat check** (`benchmarks/names/RESULTS.md`): names are compared with the top 1,000 PyPI/npm packages
   (all 15k/21k popular names are trusted as themselves), with a filter for legitimate siblings

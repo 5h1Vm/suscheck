@@ -60,7 +60,9 @@ def _load_rules_cached(language: str) -> list[dict[str, Any]]:
         target_files.append(f"{language.lower()}.toml")
         
         # Add special aliases
-        if language.lower() in ("bash", "shell", "sh"):
+        if language.lower() == "typescript":
+            target_files.append("javascript.toml")  # TS compiles to JS: same sinks and APIs
+        elif language.lower() in ("bash", "shell", "sh"):
             target_files.append("bash.toml")
         elif language.lower() in ("bat", "batch", "cmd"):
             target_files.append("batch.toml")
@@ -95,66 +97,129 @@ _C_STYLE_EXT = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".java", ".go", ".
 _HASH_EXT = (".py", ".pyw", ".sh", ".bash", ".zsh", ".rb", ".ps1", ".pl", ".yaml", ".yml", ".toml", ".r")
 
 
-def comment_only_lines(lines: list[str], file_path: str = "") -> set[int]:
-    """1-based numbers of lines that are entirely comments (never executed).
+def _python_noncode_lines(lines: list[str]) -> set[int]:
+    """Lines holding only comments or docstrings, found by Python's own parser.
 
-    Block comments are tracked with real state, so a line merely *starting* with ``*`` outside a
-    ``/* */`` block (valid JS: a multiplication continuation) is still scanned. Lines that mix
-    code and a comment are scanned. Unknown file types: nothing is skipped.
+    Unparseable source skips NOTHING: a syntax trick must not be able to hide code.
+    """
+    import ast
+    import io
+    import tokenize
+
+    src = "\n".join(lines) + "\n"
+    try:
+        tree = ast.parse(src)
+        tokens = list(tokenize.generate_tokens(io.StringIO(src).readline))
+    except (SyntaxError, ValueError, tokenize.TokenError, RecursionError, MemoryError):
+        return set()
+
+    doc_starts: set[tuple[int, int]] = set()
+    doc_lines: set[int] = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)):
+            doc_starts.add((node.value.lineno, node.value.col_offset))
+            doc_lines.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
+
+    ignorable = {tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT,
+                 tokenize.ENCODING, tokenize.ENDMARKER, tokenize.COMMENT}
+    code_lines: set[int] = set()
+    comment_lines: set[int] = set()
+    for tok in tokens:
+        if tok.type == tokenize.COMMENT:
+            comment_lines.add(tok.start[0])
+        elif tok.type in ignorable or (tok.type == tokenize.OP and tok.string == ";"):
+            continue
+        elif tok.type == tokenize.STRING and tok.start in doc_starts:
+            continue
+        else:
+            code_lines.update(range(tok.start[0], tok.end[0] + 1))
+    return (comment_lines | doc_lines) - code_lines
+
+
+_JS_REGEX_PRECEDERS = set("(,=:[!&|?{};+-*%<>~^") | {""}
+
+
+def _c_style_noncode_lines(text: str) -> set[int]:
+    """Comment-only lines in C-style source, tracking strings, template literals and regexes.
+
+    A '/*' inside a string or template literal is text, not a comment, so it cannot blank the
+    rest of the file (the old line-based check could be steered that way).
+    """
+    has_code: set[int] = set()
+    has_comment: set[int] = set()
+    i, n, line = 0, len(text), 1
+    state = "code"  # code | line_comment | block_comment | ' | " | ` | regex
+    prev = ""  # last non-space code character, to tell a regex literal from division
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if c == "\n":
+            line += 1
+            if state in ("line_comment", "'", '"', "regex"):
+                state = "code"  # these cannot span lines in JS
+            i += 1
+            continue
+        if state == "line_comment" or state == "block_comment":
+            has_comment.add(line)
+            if state == "block_comment" and c == "*" and nxt == "/":
+                state = "code"
+                i += 2
+                continue
+            i += 1
+            continue
+        if state in ("'", '"', "`", "regex"):
+            has_code.add(line)
+            if c == "\\":
+                i += 2
+                continue
+            if (state == "regex" and c == "/") or c == state:
+                state = "code"
+                prev = "a"
+            i += 1
+            continue
+        # code
+        if c == "/" and nxt == "/":
+            state = "line_comment"
+            has_comment.add(line)
+            i += 2
+            continue
+        if c == "/" and nxt == "*":
+            state = "block_comment"
+            has_comment.add(line)
+            i += 2
+            continue
+        if c in ("'", '"', "`"):
+            state = c
+            has_code.add(line)
+        elif c == "/" and prev in _JS_REGEX_PRECEDERS:
+            state = "regex"
+            has_code.add(line)
+        elif not c.isspace():
+            has_code.add(line)
+        if not c.isspace():
+            prev = c
+        i += 1
+    return has_comment - has_code
+
+
+def comment_only_lines(lines: list[str], file_path: str = "") -> set[int]:
+    """1-based numbers of lines that are entirely comments or docstrings (never executed).
+
+    Python uses ast/tokenize; C-style languages a small lexer that knows strings, template
+    literals and regex literals. Mixed code+comment lines are scanned. Unknown types: nothing is
+    skipped. When in doubt, a line is scanned.
     """
     lower = file_path.lower()
-    skip: set[int] = set()
+    if lower.endswith((".py", ".pyw")):
+        return _python_noncode_lines(lines)
     if lower.endswith(_HASH_EXT):
-        is_python = lower.endswith((".py", ".pyw"))
-        doc_quote = None  # open docstring delimiter
-        for n, line in enumerate(lines, start=1):
-            text = line.strip()
-            if doc_quote:
-                if doc_quote in text:
-                    after = text.split(doc_quote, 1)[1].strip()
-                    doc_quote = None
-                    if after:
-                        continue  # code follows the closing quotes on this line: scan it
-                skip.add(n)
-                continue
-            if text.startswith("#"):
-                skip.add(n)
-            elif is_python:
-                # A bare string statement (docstring) is never executed. Assigned strings
-                # (payload = """...""") are not skipped: their contents may be exec'd later.
-                m = re.match(r'^[rRuU]?("""|\'\'\')', text)
-                if m:
-                    q = m.group(1)
-                    rest = text[m.end():]
-                    if q in rest:
-                        if not rest.split(q, 1)[1].strip():
-                            skip.add(n)  # one-line docstring
-                    else:
-                        doc_quote = q
-                        skip.add(n)
-        return skip
-    if not lower.endswith(_C_STYLE_EXT):
-        return skip
-    in_block = False
-    for n, line in enumerate(lines, start=1):
-        text = line.strip()
-        if in_block:
-            if "*/" in text:
-                in_block = False
-                if text.split("*/", 1)[1].strip():
-                    continue  # code after the block closes on this line: scan it
-            skip.add(n)
-        elif text.startswith("//"):
-            skip.add(n)
-        elif text.startswith("/*"):
-            rest = text[2:]
-            if "*/" in rest:
-                if not rest.split("*/", 1)[1].strip():
-                    skip.add(n)  # single-line /* ... */
-            else:
-                in_block = True
-                skip.add(n)
-    return skip
+        # Shell/Ruby/YAML: '#' lines. Heredocs and multi-line strings are not modelled, so a '#'
+        # line inside one is still blanked here (known limitation for these languages).
+        return {n for n, line in enumerate(lines, 1) if line.lstrip().startswith("#") and not line.lstrip().startswith("#!")}
+    if lower.endswith(_C_STYLE_EXT):
+        return _c_style_noncode_lines("\n".join(lines))
+    return set()
 
 
 def detect_plugins(

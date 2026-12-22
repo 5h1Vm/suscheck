@@ -21,7 +21,8 @@ private_prefixes = [
 paste_sites = [
     "pastebin.com", "hastebin.com", "paste.ee", "dpaste.org",
     "ix.io", "sprunge.us", "termbin.com", "0x0.st",
-    "transfer.sh", "file.io"
+    "transfer.sh", "file.io", "gist.github.com", "gist.githubusercontent.com",
+    "rentry.co", "paste.rs", "ghostbin.site"
 ]
 
 # Dynamic DNS providers used for tunneling/C2

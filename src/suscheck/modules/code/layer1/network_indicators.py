@@ -8,6 +8,7 @@ Extracts network indicators from source code and classifies them:
 
 import logging
 import re
+from urllib.parse import urlsplit
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,10 +26,9 @@ logger = logging.getLogger(__name__)
 # ── Dynamic Config Loading ─────────────────────────────────────────
 
 def _load_network_config() -> dict:
-    project_root = Path(__file__).parent.parent.parent.parent.parent
-    rules_path = project_root / "rules" / "network.toml"
-    if not rules_path.exists():
-        rules_path = Path("rules/network.toml")
+    # Shipped with the rule packs. Never read from the current directory: a scanned folder could
+    # plant its own rules/network.toml there.
+    rules_path = Path(__file__).resolve().parent.parent / "layer2" / "network.toml"
 
     if rules_path.exists():
         try:
@@ -112,24 +112,48 @@ def _categorize_ip(ip: str) -> Optional[str]:
     return "external_ip"
 
 
+def _url_host(url: str) -> str:
+    try:
+        return (urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
+
+
+def _host_matches(host: str, domain: str) -> bool:
+    """host is domain or a subdomain of it (not merely containing the text)."""
+    domain = domain.lower().lstrip("*").lstrip(".").rstrip("/")
+    return bool(host) and (host == domain or host.endswith("." + domain))
+
+
+def _url_matches(url: str, entry: str) -> bool:
+    """Match a list entry against a URL: 'pastebin.com' by host, 'discord.com/api/webhooks' by host + path."""
+    host = _url_host(url)
+    if "/" not in entry:
+        return _host_matches(host, entry)
+    entry_host, entry_path = entry.lower().split("/", 1)
+    try:
+        path = urlsplit(url).path.lower().lstrip("/")
+    except ValueError:
+        return False
+    return _host_matches(host, entry_host) and path.startswith(entry_path)
+
+
+# Documentation and registry hosts: a link to them is not an indicator.
+SAFE_URL_HOSTS = (
+    "github.com", "stackoverflow.com", "docs.python.org", "pypi.org", "npmjs.com",
+    "mozilla.org", "w3.org", "schemas.microsoft.com", "json-schema.org",
+    "example.com", "example.org", "localhost",
+)
+
+
 def _categorize_url(url: str) -> str:
-    """Categorize a URL by its destination."""
-    url_lower = url.lower()
-
-    for domain in PASTE_SITES:
-        if domain in url_lower:
-            return "paste_site"
-
-    for domain in DYNAMIC_DNS:
-        if domain in url_lower:
-            return "dynamic_dns"
-
-    for pattern in C2_INFRASTRUCTURE:
-        if pattern.startswith("*."):
-            if url_lower.endswith(pattern[1:]):
-                return "c2"
-        elif pattern in url_lower:
-            return "c2"
+    """Categorize a URL by its destination host."""
+    if any(_url_matches(url, d) for d in PASTE_SITES):
+        return "paste_site"
+    if any(_url_matches(url, d) for d in DYNAMIC_DNS):
+        return "dynamic_dns"
+    if any(_url_matches(url, p) for p in C2_INFRASTRUCTURE):
+        return "c2"
 
     # Check for suspicious ports in URL
     port_match = PORT_PATTERN.search(url)
@@ -143,11 +167,11 @@ def _categorize_url(url: str) -> str:
 
 def _categorize_domain(domain: str) -> str:
     """Categorize a bare domain."""
-    domain_lower = domain.lower()
+    domain_lower = domain.lower().rstrip(".")
 
-    if domain_lower in PASTE_SITES:
+    if any(_host_matches(domain_lower, d) for d in PASTE_SITES if "/" not in d):
         return "paste_site"
-    if domain_lower in DYNAMIC_DNS:
+    if any(_host_matches(domain_lower, d) for d in DYNAMIC_DNS):
         return "dynamic_dns"
     if domain_lower.endswith(".onion"):
         return "c2"
@@ -223,18 +247,13 @@ def detect_network_indicators(
             if url in seen_values:
                 continue
 
-            # Skip common safe URLs
-            url_lower = url.lower()
-            if any(safe in url_lower for safe in (
-                "github.com", "stackoverflow.com", "docs.python.org",
-                "pypi.org", "npmjs.com", "mozilla.org", "w3.org",
-                "schemas.microsoft.com", "json-schema.org",
-                "example.com", "example.org", "localhost",
-            )):
+            # Risky categories first: gist.github.com is a paste site even though github.com is safe.
+            category = _categorize_url(url)
+            host = _url_host(url)
+            if category == "external_url" and any(_host_matches(host, safe) for safe in SAFE_URL_HOSTS):
                 continue
 
             seen_values.add(url)
-            category = _categorize_url(url)
             matches.append(NetworkMatch(
                 indicator_type="url",
                 value=url[:200],
